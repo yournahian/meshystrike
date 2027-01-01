@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { isMobileDevice } from '@/lib/mobile'
 
 function radialTexture(inner: string, outer: string): THREE.CanvasTexture {
   const c = document.createElement('canvas')
@@ -481,8 +482,9 @@ export class Effects {
   }
 
   burst(pos: THREE.Vector3, normal: THREE.Vector3, color: THREE.ColorRepresentation, count: number, speed = 4) {
+    const scaledCount = isMobileDevice() ? Math.max(2, Math.round(count * 0.4)) : count
     const c = new THREE.Color(color)
-    for (let n = 0; n < count; n++) {
+    for (let n = 0; n < scaledCount; n++) {
       const i = this.pCursor
       this.pCursor = (this.pCursor + 1) % MAX_PARTICLES
       this.pPos[i * 3] = pos.x

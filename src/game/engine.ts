@@ -7,6 +7,7 @@ import { NavGrid } from './nav'
 import { PvpController, type PvpBridge } from './pvp'
 import type { NetClient, WelcomeMsg } from '@/net/client'
 import { GameAudio } from './audio'
+import { haptic, isMobileDevice } from '@/lib/mobile'
 import { DEFAULT_SETTINGS, RADIANS_PER_PIXEL, type Settings } from '@/lib/settings'
 import { PlayerController } from './player'
 import { createRig, type Quality, type RenderRig } from './renderSetup'
@@ -70,6 +71,9 @@ export class ArcStrikeEngine {
   private sens: Settings = DEFAULT_SETTINGS
   private lockPulse = 0
   private softPaused = false
+  private touchPaused = false
+  private readonly mobileMode = isMobileDevice()
+  private tabHidden = false
   private aimX = 0
   private aimY = 0
   private lockTimer = 0
@@ -266,12 +270,23 @@ export class ArcStrikeEngine {
       console.warn('Pointer lock was refused by the browser (embedded previews usually block it). Using virtual lock.')
       this.enterSoftMode()
     })
+    this.on(document, 'visibilitychange', () => {
+      this.tabHidden = document.hidden
+      if (!document.hidden) {
+        this.last = performance.now()
+        this.audio.resume()
+      }
+    })
   }
 
   // ---------- public API ----------
 
   requestLock() {
     this.audio.resume()
+    if (this.mobileMode) {
+      this.touchPaused = false
+      return
+    }
     this.softPaused = false
     window.clearTimeout(this.lockTimer)
     if (this.soft) {
@@ -291,7 +306,108 @@ export class ArcStrikeEngine {
   }
 
   private isLocked() {
+    if (this.mobileMode) return !this.touchPaused
     return this.locked || (this.soft && !this.softPaused)
+  }
+
+  // ---------- Mobile Touch Controls API ----------
+
+  setTouchMove(x: number, y: number, sprint: boolean) {
+    this.player.touchMoveX = x
+    this.player.touchMoveY = y
+    this.player.touchSprint = sprint
+  }
+
+  /** Touch drag look with light mobile-only aim assist (35% slowdown over enemy + gentle pull within 3°, never snaps). */
+  touchLook(dx: number, dy: number) {
+    if (!this.isLocked() || this.phase === 'idle' || this.phase === 'matchEnd') return
+    let sens = RADIANS_PER_PIXEL * 1.45 * this.sens.touchSensitivity
+    if (this.scoped) {
+      const def = WEAPONS[this.weapon]
+      sens *= (def.scoped ? 0.35 : 0.55) * this.sens.zoom
+    }
+    if (this.aimingEnemy) sens *= 0.65
+    this.player.look(dx, dy, sens)
+    this.applyMobileAimAssist()
+  }
+
+  private applyMobileAimAssist() {
+    if (!this.mobileMode || this.hp <= 0 || this.phase !== 'live' || this.bots.length === 0) return
+    const cam = this.rig.camera
+    cam.updateMatrixWorld()
+    const origin = this.player.eye()
+    const dir = cam.getWorldDirection(this.tmpDir).clone()
+    const maxAngleRad = (3 * Math.PI) / 180
+    let bestYawErr = 0
+    let bestPitchErr = 0
+    let bestAng = maxAngleRad
+
+    for (const b of this.bots) {
+      if (!b.alive) continue
+      const target = b.pos.clone().setY(b.pos.y + 1.2)
+      const toTarget = target.sub(origin)
+      const dist = toTarget.length()
+      if (dist < 1 || dist > 55) continue
+      toTarget.divideScalar(dist)
+      const ang = Math.acos(Math.max(-1, Math.min(1, dir.dot(toTarget))))
+      if (ang < bestAng) {
+        bestAng = ang
+        const targetYaw = Math.atan2(-toTarget.x, -toTarget.z)
+        const targetPitch = Math.asin(Math.max(-1, Math.min(1, toTarget.y)))
+        let dyaw = targetYaw - this.player.yaw
+        while (dyaw > Math.PI) dyaw -= Math.PI * 2
+        while (dyaw < -Math.PI) dyaw += Math.PI * 2
+        bestYawErr = dyaw
+        bestPitchErr = targetPitch - this.player.pitch
+      }
+    }
+    if (bestAng < maxAngleRad) {
+      this.player.yaw += bestYawErr * 0.12
+      this.player.pitch = Math.max(-1.48, Math.min(1.48, this.player.pitch + bestPitchErr * 0.12))
+    }
+  }
+
+  setTouchFire(down: boolean) {
+    if (down) {
+      this.audio.resume()
+      this.triggerDown = true
+      this.triggerPulled = true
+    } else {
+      this.triggerDown = false
+    }
+  }
+
+  toggleTouchAds() {
+    if (this.phase !== 'live' || this.hp <= 0) return
+    this.scoped = !this.scoped
+    this.audio.adsToggle(this.scoped)
+  }
+
+  touchJump(down: boolean) {
+    this.player.touchJumpHold = down
+  }
+
+  touchReload() {
+    this.startReload()
+  }
+
+  touchGrenade() {
+    if (this.phase === 'live' && this.isLocked()) this.throwGrenade()
+  }
+
+  touchEquip(id: WeaponId) {
+    if (this.phase !== 'idle' && this.owned.includes(id)) this.equip(id)
+  }
+
+  setTouchPaused(paused: boolean) {
+    this.touchPaused = paused
+    if (paused) {
+      this.triggerDown = false
+      this.player.touchMoveX = 0
+      this.player.touchMoveY = 0
+      this.player.touchSprint = false
+      this.player.touchJumpHold = false
+    }
   }
 
   private enterSoftMode() {
@@ -833,6 +949,7 @@ export class ArcStrikeEngine {
       this.hitMarker = 0.22
       this.headMarker = remoteHit.head
       this.audio.hit(remoteHit.head)
+      haptic(remoteHit.head ? [15, 20, 20] : 14)
       this.pvp?.sendHit(remoteHit.id, remoteHit.head, this.weapon)
     } else if (bestBot) {
       const boostMul = (1 + this.damageTier * 0.15) * (this.damageBoostTimer > 0 ? 1.35 : 1)
@@ -882,6 +999,7 @@ export class ArcStrikeEngine {
     this.lastKillAt = this.roundClock
     this.money += MATCH.killReward
     this.audio.killConfirm(hs, Math.min(5, this.killStreak))
+    haptic([20, 28, 36])
 
     const idx = this.bots.indexOf(bot)
     if (idx >= 0) this.aceVictimIds.add(idx)
@@ -1010,10 +1128,12 @@ export class ArcStrikeEngine {
   private loop = (now: number) => {
     if (this.disposed) return
     this.raf = requestAnimationFrame(this.loop)
-    if (this.suspended) {
+    if (this.suspended || this.tabHidden) {
       this.last = now
       return
     }
+    const cap = this.mobileMode ? 60 : this.sens.fpsCap
+    if (cap > 0 && now - this.last < 1000 / cap - 1.5) return
     const dt = Math.min(0.05, (now - this.last) / 1000)
     this.last = now
     this.frames += 1
@@ -1209,6 +1329,9 @@ export class ArcStrikeEngine {
           this.aimCheckT = 0.05
           this.aimingEnemy = this.checkAimingEnemy()
         }
+        if (this.mobileMode && this.sens.autoFire && this.aimingEnemy && this.hp > 0 && active && this.fireCd <= 0 && this.reloadT <= 0) {
+          this.tryFire()
+        }
         // One-way Shield Generator barrier protecting Spawn_Blue from Red bot entry
         for (const b of this.bots) {
           if (b.alive && b.pos.x < -28.2) b.pos.x = -28.2
@@ -1287,6 +1410,7 @@ export class ArcStrikeEngine {
     this.armor = Math.max(0, this.armor - absorbed)
     const shieldBroke = prevArmor > 0 && this.armor <= 0
     this.hp -= dmg - absorbed
+    haptic(28)
     this.takeHit(from.pos, Math.max(0, this.hp), dmg, shieldBroke)
     if (this.hp <= 0 && !this.pvp && this.phase === 'live') {
       this.hp = 0

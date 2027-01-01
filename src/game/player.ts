@@ -33,6 +33,12 @@ export class PlayerController {
   onGround = true
   speed = 0
   readonly keys = new Set<string>()
+  /** Analog mobile joystick input (-1..1). */
+  touchMoveX = 0
+  touchMoveY = 0
+  touchSprint = false
+  touchJumpHold = false
+  private touchJumpHoldT = 0
   private stepClock = 0
   private bob = 0
   lean = 0
@@ -86,22 +92,26 @@ export class PlayerController {
     jumpPads?: JumpPad[],
     speedMul = 1,
   ): PlayerFrame {
-    const fwd = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0)
-    const side = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0)
+    const keyFwd = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0)
+    const keySide = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0)
+    const fwd = Math.abs(this.touchMoveY) > 0.01 ? this.touchMoveY : keyFwd
+    const side = Math.abs(this.touchMoveX) > 0.01 ? this.touchMoveX : keySide
     this.crouching = canMove && (this.keys.has('ControlLeft') || this.keys.has('ControlRight') || this.keys.has('KeyC'))
     const targetEye = this.crouching ? CROUCH_EYE_HEIGHT : EYE_HEIGHT
     this.eyeH += (targetEye - this.eyeH) * Math.min(1, 14 * dt)
-    const maxSpeed = (this.crouching ? CROUCH_WALK : WALK) * speedMul
+    const sprintMul = this.touchSprint && !this.crouching ? 1.18 : 1
+    const maxSpeed = (this.crouching ? CROUCH_WALK : WALK) * speedMul * sprintMul
     let wx = 0
     let wz = 0
-    if (canMove && (fwd || side)) {
+    if (canMove && (Math.abs(fwd) > 0.01 || Math.abs(side) > 0.01)) {
       const sin = Math.sin(this.yaw)
       const cos = Math.cos(this.yaw)
       wx = -sin * fwd + cos * side
       wz = -cos * fwd - sin * side
-      const l = Math.hypot(wx, wz)
-      wx = (wx / l) * maxSpeed
-      wz = (wz / l) * maxSpeed
+      const mag = Math.min(1, Math.hypot(fwd, side))
+      const l = Math.hypot(wx, wz) || 1
+      wx = (wx / l) * maxSpeed * mag
+      wz = (wz / l) * maxSpeed * mag
     }
     const prevSpeed = Math.hypot(this.vel.x, this.vel.z)
     const hasWish = wx !== 0 || wz !== 0
@@ -134,9 +144,11 @@ export class PlayerController {
     if (this.padCooldown > 0) this.padCooldown -= dt
     if (this.jetpackCd > 0) this.jetpackCd = Math.max(0, this.jetpackCd - dt)
     if (this.boostFovTimer > 0) this.boostFovTimer = Math.max(0, this.boostFovTimer - dt)
-    const spaceDown = this.keys.has('Space')
+    const spaceDown = this.keys.has('Space') || this.touchJumpHold
     const spaceEdge = spaceDown && !this.spaceWasDown
     this.spaceWasDown = spaceDown
+    if (this.touchJumpHold && !this.onGround) this.touchJumpHoldT += dt
+    else this.touchJumpHoldT = 0
 
     let jumped = false
     let launched = false
@@ -145,11 +157,12 @@ export class PlayerController {
       this.vel.y = JUMP
       this.onGround = false
       jumped = true
-    } else if (canMove && !this.onGround && spaceEdge && this.jetpackCd <= 0) {
-      // Double-tap Space in mid-air activates Boost Jetpack (5s cooldown, +8° FOV boost)
+    } else if (canMove && !this.onGround && (spaceEdge || this.touchJumpHoldT > 0.22) && this.jetpackCd <= 0) {
+      // Double-tap Space or hold touch JUMP in mid-air activates Boost Jetpack (5s cooldown, +8° FOV boost)
       this.vel.y = 11.5
       this.jetpackCd = 5.0
       this.boostFovTimer = 0.75
+      this.touchJumpHoldT = 0
       jetpackFired = true
     }
     if (canMove && jumpPads && this.padCooldown <= 0) {

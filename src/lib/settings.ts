@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { Quality } from '@/game/renderSetup'
+import { detectAutoGraphicsQuality } from './mobile'
 
 export type CrosshairColor = '#39ff88' | '#38bdf8' | '#f59e0b' | '#ffffff'
 export type GraphicsPreset = 'low' | 'medium' | 'high'
@@ -8,6 +9,10 @@ export type FpsCap = 60 | 120 | 0
 export interface Settings {
   /** CS2-style multiplier on hip-fire look speed (1.0 = standard m_yaw 0.022°). */
   mouse: number
+  /** Touch drag look sensitivity on mobile (0.3 - 3.0, default 1.1). */
+  touchSensitivity: number
+  /** Optional mobile auto-fire when crosshair stays on an enemy. */
+  autoFire: boolean
   /** CS2 zoom_sensitivity_ratio applied while aiming down sights. */
   zoom: number
   /** Field of view in degrees (75-110, default 95). */
@@ -39,6 +44,8 @@ const WEAPON_KEY = 'meshy-strike-weapon'
 
 export const DEFAULT_SETTINGS: Settings = {
   mouse: 1.25,
+  touchSensitivity: 1.1,
+  autoFire: false,
   zoom: 1,
   fov: 90,
   music: 0.85,
@@ -46,7 +53,7 @@ export const DEFAULT_SETTINGS: Settings = {
   sfxVolume: 0.85,
   voiceVolume: 0.95,
   crosshairColor: '#39ff88',
-  graphicsQuality: 'high',
+  graphicsQuality: detectAutoGraphicsQuality(),
   fpsCap: 120,
   showFpsPing: true,
 }
@@ -112,6 +119,8 @@ function load(): Settings {
         : DEFAULT_SETTINGS.fpsCap
     return {
       mouse: clamp(p.mouse, 0.1, 4, DEFAULT_SETTINGS.mouse),
+      touchSensitivity: clamp(p.touchSensitivity, 0.3, 3, DEFAULT_SETTINGS.touchSensitivity),
+      autoFire: typeof p.autoFire === 'boolean' ? p.autoFire : DEFAULT_SETTINGS.autoFire,
       zoom: clamp(p.zoom, 0.2, 2, DEFAULT_SETTINGS.zoom),
       fov: clamp(p.fov, 75, 110, DEFAULT_SETTINGS.fov),
       music: clamp(p.music, 0, 1, DEFAULT_SETTINGS.music),

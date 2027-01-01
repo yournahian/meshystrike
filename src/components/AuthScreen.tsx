@@ -70,7 +70,7 @@ export function AuthScreen({ onEnter }: Props) {
   }
 
   return (
-    <div className="esports-ui fixed inset-0 z-30 flex h-screen w-screen flex-col justify-between overflow-hidden bg-[#0F1923] text-[#ECE8E1] select-none">
+    <div className="esports-ui safe-area fixed inset-0 z-30 flex h-[100dvh] w-screen flex-col justify-between overflow-hidden bg-[#0F1923] text-[#ECE8E1] select-none">
       {/* Main Split: Left 5-Hero Squad Key Art, Right Auth Panel */}
       <div className="relative flex min-h-0 flex-1">
         {/* Top-left brand */}
@@ -108,10 +108,10 @@ export function AuthScreen({ onEnter }: Props) {
         </div>
 
         {/* Right Auth Column */}
-        <div className="flex w-full flex-col justify-center border-l border-[#ECE8E1]/18 bg-[#0F1923]/92 px-8 backdrop-blur-md sm:px-12 lg:w-[44%] lg:max-w-[560px]">
+        <div className="flex w-full flex-col justify-center overflow-y-auto border-l border-[#ECE8E1]/18 bg-[#0F1923]/92 px-5 py-3 backdrop-blur-md sm:px-12 lg:w-[44%] lg:max-w-[560px]">
           <div className="mx-auto w-full max-w-[380px]">
             {/* Tabs: SIGN IN | CREATE ACCOUNT */}
-            <div className="mb-8 flex items-center gap-8 border-b border-[#ECE8E1]/14">
+            <div className="mb-4 flex items-center gap-6 border-b border-[#ECE8E1]/14 sm:mb-8 sm:gap-8">
               <button
                 type="button"
                 onClick={() => {

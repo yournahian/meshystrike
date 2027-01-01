@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AccountModal } from '@/components/AccountModal'
 import { AuthScreen } from '@/components/AuthScreen'
 import { BootLoadingScreen } from '@/components/BootLoadingScreen'
@@ -8,8 +8,10 @@ import { Hud } from '@/components/Hud'
 import { Lobby, type LobbyTab } from '@/components/Lobby'
 import { LobbyStage } from '@/components/LobbyStage'
 import { MatchLoadingScreen } from '@/components/MatchLoadingScreen'
+import type { MobileControlHandlers } from '@/components/MobileControls'
 import type { OnlineKind } from '@/components/MultiplayerCard'
 import { ResultPanel } from '@/components/ResultPanel'
+import { RotatePhoneOverlay } from '@/components/RotatePhoneOverlay'
 import { playUiClick, playUiHover, soundEngine } from '@/game/audio'
 import type { ArcStrikeEngine } from '@/game/engine'
 import { cleanName, type ClientMsg } from '@/game/mpShared'
@@ -20,6 +22,7 @@ import { awardCredits, recordCloudMatch, syncLoadoutToCloud, useAccount } from '
 import { itemById, PASS_ITEM_ID } from '@/lib/catalog'
 import { getCharacterById, loadSelectedCharacterId, saveSelectedCharacterId, type CharacterDef } from '@/lib/charactersRegistry'
 import { useEquipped } from '@/lib/inventory'
+import { enterMobileFullscreen, useIsMobile, useIsPortrait } from '@/lib/mobile'
 import { recordBotMatch, recordOnlineMatch } from '@/lib/profile'
 import { loadCallsign, loadSavedWeapon, saveWeapon, toEngineQuality, useSettings } from '@/lib/settings'
 import { NetClient } from '@/net/client'
@@ -29,6 +32,8 @@ type Screen = 'boot' | 'auth' | 'lobby' | 'loading' | 'game' | 'result'
 export default function App() {
   const account = useAccount()
   const settings = useSettings()
+  const isMobile = useIsMobile()
+  const isPortrait = useIsPortrait()
   const [accountModal, setAccountModal] = useState(false)
   const [engine, setEngine] = useState<ArcStrikeEngine | null>(null)
   const [quality, setQuality] = useState<Quality>(() => toEngineQuality(settings.graphicsQuality))
@@ -181,6 +186,7 @@ export default function App() {
   }, [engine, screen])
 
   const beginMatchFlow = useCallback(() => {
+    void enterMobileFullscreen()
     setScreen('loading')
   }, [])
 
@@ -206,6 +212,7 @@ export default function App() {
 
   const playOnline = async (kind: OnlineKind, code?: string) => {
     if (!engine) return
+    void enterMobileFullscreen()
     setOnlineError(null)
     setBusy(true)
     const net = new NetClient()
@@ -260,12 +267,35 @@ export default function App() {
         : 'TECH OUTPOST'
   const stageAlign = screen === 'result' ? 'left' : 'center'
 
+  const mobileHandlers = useMemo<MobileControlHandlers>(
+    () => ({
+      onMove: (x, y, sprint) => engineRef.current?.setTouchMove(x, y, sprint),
+      onLook: (dx, dy) => engineRef.current?.touchLook(dx, dy),
+      onFire: (down) => engineRef.current?.setTouchFire(down),
+      onAdsToggle: () => engineRef.current?.toggleTouchAds(),
+      onJump: (down) => engineRef.current?.touchJump(down),
+      onReload: () => engineRef.current?.touchReload(),
+      onBomb: () => engineRef.current?.touchGrenade(),
+      onEquip: (id) => engineRef.current?.touchEquip(id),
+      onPause: () => engineRef.current?.setTouchPaused(true),
+    }),
+    [],
+  )
+
   return (
-    <div className="fixed inset-0 overflow-hidden bg-[var(--bg)]">
+    <div className="fixed inset-0 h-[100dvh] w-screen overflow-hidden bg-[var(--bg)]">
       <GameCanvas quality={quality} onEngine={setEngine} onMatchEnd={onMatchEnd} onPvpClosed={onPvpClosed} />
 
+      {isMobile && isPortrait && screen === 'game' && <RotatePhoneOverlay />}
+
       {screen === 'game' && snap && (
-        <Hud snap={snap} heroId={character.id} onResume={() => engine?.requestLock()} onLeave={leaveMatch} />
+        <Hud
+          snap={snap}
+          heroId={character.id}
+          onResume={() => engine?.requestLock()}
+          onLeave={leaveMatch}
+          mobileHandlers={mobileHandlers}
+        />
       )}
 
       {showStage && (

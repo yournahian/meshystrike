@@ -135,9 +135,9 @@ export function Lobby({
   const operatorLabel = account ? account.username : callsign || 'PROTOCOL'
 
   return (
-    <div className="esports-ui pointer-events-none fixed inset-0 z-30 flex h-screen w-screen flex-col justify-between overflow-hidden text-[#ECE8E1] select-none">
-      {/* ─── TOP HEADER BAR (1px hairline) ─── */}
-      <header className="pointer-events-auto flex h-14 shrink-0 items-center justify-between border-b border-[#ECE8E1]/15 bg-[#0F1923]/75 px-6 backdrop-blur-sm">
+    <div className="esports-ui safe-area pointer-events-none fixed inset-0 z-30 flex h-[100dvh] w-screen flex-col justify-between overflow-hidden text-[#ECE8E1] select-none">
+      {/* ─── TOP HEADER BAR (1px hairline, responsive on landscape phones) ─── */}
+      <header className="pointer-events-auto flex h-12 shrink-0 items-center justify-between border-b border-[#ECE8E1]/15 bg-[#0F1923]/75 px-3 backdrop-blur-sm sm:h-14 sm:px-6">
         {/* Brand Emblem + Title */}
         <div className="flex items-center gap-3.5">
           <button
@@ -153,8 +153,8 @@ export function Lobby({
           <span className="hidden h-px w-16 bg-[#ECE8E1]/15 lg:block" />
         </div>
 
-        {/* Top Navigation Tabs */}
-        <nav className="hidden items-center gap-8 md:flex" aria-label="Main navigation">
+        {/* Top Navigation Tabs (visible on landscape phones too, compact spacing) */}
+        <nav className="flex items-center gap-3 sm:gap-8" aria-label="Main navigation">
           {navItems.map((item) => {
             const active = tab === item.id
             return (
@@ -162,7 +162,7 @@ export function Lobby({
                 key={item.id}
                 type="button"
                 onClick={() => onTabChange(item.id)}
-                className={`relative flex h-14 items-center px-1 text-xs font-bold uppercase tracking-[0.22em] transition-colors ${
+                className={`relative flex h-12 items-center px-1 text-[10px] font-bold uppercase tracking-[0.16em] transition-colors sm:h-14 sm:text-xs sm:tracking-[0.22em] ${
                   active ? 'text-[#ECE8E1]' : 'text-[#ECE8E1]/50 hover:text-[#ECE8E1]/90'
                 }`}
               >

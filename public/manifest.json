@@ -1,0 +1,18 @@
+{
+  "name": "MESHY STRIKE — 5v5 Tactical Arena",
+  "short_name": "MESHY STRIKE",
+  "description": "5v5 First-Person Tactical Hero Shooter on Tech Outpost",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "theme_color": "#0F1923",
+  "background_color": "#0F1923",
+  "icons": [
+    {
+      "src": "/icons/icon-512.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

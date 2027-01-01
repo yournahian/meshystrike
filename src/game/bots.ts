@@ -116,6 +116,7 @@ export class Bot {
   private burstLeft = 0
   private shotCd = 0
 
+  private animParity = 0
   private moved = false
   private walkPhase = Math.random() * 6
   private moveSpeed = 0
@@ -293,27 +294,31 @@ export class Bot {
     this.unstick(dt, ctx)
     this.yaw += wrap(this.lookYaw - this.yaw) * Math.min(1, dt * 9)
     this.group.rotation.y = this.yaw
-    this.applyPosture(dt, aimYaw)
+    this.applyPosture(dt, aimYaw, dist)
   }
 
   /**
    * Combat stance: when alert the bot widens its feet, drops its weight, hunches the torso forward,
    * keeps a hand on the handguard and snaps its head toward whatever it is looking at.
    */
-  private applyPosture(dt: number, aimYaw: number) {
+  private applyPosture(dt: number, aimYaw: number, dist = 0) {
     const target = this.state === 'engage' || this.state === 'cover' ? 1 : this.state === 'investigate' ? 0.45 : 0
     this.alertness += (target - this.alertness) * Math.min(1, dt * 9)
     let headTarget = 0
     if (this.canSee || this.state === 'engage') headTarget = Math.max(-1.2, Math.min(1.2, wrap(aimYaw - this.yaw)))
     else if (this.state === 'hold' || this.scanT > 0) headTarget = Math.sin(this.t * 1.3) * 0.6
     this.headYaw += (headTarget - this.headYaw) * Math.min(1, dt * 18)
-    this.visual.animate(dt, {
-      moving: this.moved,
-      speed: this.moveSpeed,
-      phase: this.walkPhase,
-      alert: this.alertness,
-      headYaw: this.headYaw,
-    })
+    this.animParity ^= 1
+    // Throttle distant bot skeletal animations beyond 30m to every 2nd frame for mobile 60 FPS
+    if (dist <= 30 || this.animParity === 0) {
+      this.visual.animate(dist > 30 ? dt * 2 : dt, {
+        moving: this.moved,
+        speed: this.moveSpeed,
+        phase: this.walkPhase,
+        alert: this.alertness,
+        headYaw: this.headYaw,
+      })
+    }
   }
 
   // ---------- senses ----------

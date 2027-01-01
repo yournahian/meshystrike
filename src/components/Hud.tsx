@@ -2,9 +2,11 @@ import { useState } from 'react'
 import { Flame, Heart, LogOut, Shield, SlidersHorizontal, Zap } from 'lucide-react'
 import { useHeroPortraits } from '@/game/portraits/renderHeroPortrait'
 import { WEAPONS, WEAPON_ORDER, type Snapshot } from '@/game/types'
+import { useIsMobile } from '@/lib/mobile'
 import { useSettings } from '@/lib/settings'
 import { DamageFX } from './DamageFX'
 import { LockPulse } from './LockPulse'
+import { MobileControls, type MobileControlHandlers } from './MobileControls'
 import { OpticOverlay } from './OpticOverlay'
 import { PvpHud } from './PvpHud'
 import { SettingsPanel } from './SettingsPanel'
@@ -24,7 +26,7 @@ function Bar({ value, max = 100, color }: { value: number; max?: number; color: 
 }
 
 /** Sharp Valorant-style Tech Outpost minimap radar. */
-function Minimap({ snap }: { snap: Snapshot }) {
+function Minimap({ snap, compact = false }: { snap: Snapshot; compact?: boolean }) {
   // Tech Outpost bounds: X in [-48, 50], Z in [-42, 40]
   const toX = (x: number) => ((x + 48) / 98) * 100
   const toY = (z: number) => ((z + 42) / 82) * 100
@@ -33,7 +35,11 @@ function Minimap({ snap }: { snap: Snapshot }) {
   const deg = (-snap.playerYaw * 180) / Math.PI
 
   return (
-    <div className="relative h-[112px] w-[144px] border border-[#ECE8E1]/20 bg-[#0F1923]/88 backdrop-blur-sm">
+    <div
+      className={`relative border border-[#ECE8E1]/20 bg-[#0F1923]/88 backdrop-blur-sm ${
+        compact ? 'h-[72px] w-[96px]' : 'h-[112px] w-[144px]'
+      }`}
+    >
       {/* Subtle tactical grid + team spawn zones */}
       <div className="absolute inset-y-2 left-1 w-[18%] border border-[#38bdf8]/40 bg-[#38bdf8]/12" />
       <div className="absolute inset-y-2 right-1 w-[18%] border border-[#FF4655]/40 bg-[#FF4655]/12" />
@@ -69,17 +75,31 @@ function Minimap({ snap }: { snap: Snapshot }) {
   )
 }
 
-export function Hud({ snap, heroId = 'cryo-nova', onResume, onLeave }: { snap: Snapshot; heroId?: string; onResume: () => void; onLeave: () => void }) {
+export function Hud({
+  snap,
+  heroId = 'cryo-nova',
+  onResume,
+  onLeave,
+  mobileHandlers,
+}: {
+  snap: Snapshot
+  heroId?: string
+  onResume: () => void
+  onLeave: () => void
+  mobileHandlers?: MobileControlHandlers
+}) {
   const def = WEAPONS[snap.weapon]
   const settings = useSettings()
   const portraits = useHeroPortraits()
+  const isMobile = useIsMobile()
   const [showSettings, setShowSettings] = useState(false)
   const low = snap.ammo <= Math.ceil(def.mag * 0.25)
   const live = snap.phase === 'live' || snap.phase === 'roundEnd'
+  const visibleFeed = isMobile ? snap.feed.slice(-3) : snap.feed
 
   return (
-    <div className="esports-ui pointer-events-none fixed inset-0 z-20 select-none text-[#ECE8E1]">
-      <LockPulse pulse={snap.lockPulse} />
+    <div className="esports-ui safe-area pointer-events-none fixed inset-0 z-20 h-[100dvh] select-none text-[#ECE8E1]">
+      {!isMobile && <LockPulse pulse={snap.lockPulse} />}
 
       {live && snap.scoped && <OpticOverlay optic={snap.optic === 'sniper' ? 'sniper' : 'holo'} aimingEnemy={snap.aimingEnemy} />}
 
@@ -128,50 +148,52 @@ export function Hud({ snap, heroId = 'cryo-nova', onResume, onLeave }: { snap: S
         <>
           {/* TOP-CENTER SHARP VALORANT 5v5 TDM SCOREBOARD */}
           {!snap.pvp && (
-            <div className="absolute left-1/2 top-3 -translate-x-1/2">
+            <div className="absolute left-1/2 top-2 -translate-x-1/2 sm:top-3">
               <div className="flex items-stretch border border-[#ECE8E1]/20 bg-[#0F1923]/90 backdrop-blur-sm">
-                <div className="flex min-w-[82px] flex-col items-center justify-center border-r border-[#ECE8E1]/15 border-t-2 border-t-[#38bdf8] px-4 py-1.5">
-                  <span className="mono text-[9px] font-bold uppercase tracking-[0.2em] text-[#38bdf8]">BLUE</span>
-                  <span className="display text-3xl font-extrabold leading-none tabular-nums text-[#ECE8E1]">{snap.blueKills}</span>
+                <div className={`flex flex-col items-center justify-center border-r border-[#ECE8E1]/15 border-t-2 border-t-[#38bdf8] ${isMobile ? 'min-w-[54px] px-2 py-1' : 'min-w-[82px] px-4 py-1.5'}`}>
+                  <span className="mono text-[8px] font-bold uppercase tracking-[0.18em] text-[#38bdf8]">BLUE</span>
+                  <span className={`display font-extrabold leading-none tabular-nums text-[#ECE8E1] ${isMobile ? 'text-xl' : 'text-3xl'}`}>{snap.blueKills}</span>
                 </div>
-                <div className="flex min-w-[96px] flex-col items-center justify-center px-4 py-1.5">
-                  <span className="mono text-[9px] uppercase tracking-[0.18em] text-[#ECE8E1]/50">5V5 TDM</span>
-                  <span className={`display text-2xl font-extrabold leading-none tabular-nums ${snap.timer < 30 ? 'text-[#FF4655]' : 'text-[#ECE8E1]'}`}>
+                <div className={`flex flex-col items-center justify-center ${isMobile ? 'min-w-[66px] px-2 py-1' : 'min-w-[96px] px-4 py-1.5'}`}>
+                  <span className="mono text-[8px] uppercase tracking-[0.16em] text-[#ECE8E1]/50">5V5</span>
+                  <span className={`display font-extrabold leading-none tabular-nums ${isMobile ? 'text-lg' : 'text-2xl'} ${snap.timer < 30 ? 'text-[#FF4655]' : 'text-[#ECE8E1]'}`}>
                     {fmt(snap.timer)}
                   </span>
                 </div>
-                <div className="flex min-w-[82px] flex-col items-center justify-center border-l border-[#ECE8E1]/15 border-t-2 border-t-[#FF4655] px-4 py-1.5">
-                  <span className="mono text-[9px] font-bold uppercase tracking-[0.2em] text-[#FF4655]">RED</span>
-                  <span className="display text-3xl font-extrabold leading-none tabular-nums text-[#ECE8E1]">{snap.redKills}</span>
+                <div className={`flex flex-col items-center justify-center border-l border-[#ECE8E1]/15 border-t-2 border-t-[#FF4655] ${isMobile ? 'min-w-[54px] px-2 py-1' : 'min-w-[82px] px-4 py-1.5'}`}>
+                  <span className="mono text-[8px] font-bold uppercase tracking-[0.18em] text-[#FF4655]">RED</span>
+                  <span className={`display font-extrabold leading-none tabular-nums text-[#ECE8E1] ${isMobile ? 'text-xl' : 'text-3xl'}`}>{snap.redKills}</span>
                 </div>
               </div>
             </div>
           )}
 
-          {/* TOP-LEFT MINIMAP RADAR + ESC HINT */}
+          {/* TOP-LEFT MINIMAP RADAR + DESKTOP HINTS */}
           {!snap.pvp && (
-            <div className="absolute left-4 top-3 flex flex-col gap-1.5">
-              <Minimap snap={snap} />
-              <p className="mono text-[10px] uppercase tracking-[0.14em] text-[#ECE8E1]/55">
-                <span className="text-[#ECE8E1]">ESC</span> MENU · <span className="text-[#ECE8E1]">2×SPACE</span> JETPACK · <span className="text-[#ECE8E1]">G</span> BOMB
-              </p>
+            <div className="absolute left-3 top-2.5 flex flex-col gap-1 sm:left-4 sm:top-3">
+              <Minimap snap={snap} compact={isMobile} />
+              {!isMobile && (
+                <p className="mono text-[10px] uppercase tracking-[0.14em] text-[#ECE8E1]/55">
+                  <span className="text-[#ECE8E1]">ESC</span> MENU · <span className="text-[#ECE8E1]">2×SPACE</span> JETPACK · <span className="text-[#ECE8E1]">G</span> BOMB
+                </p>
+              )}
             </div>
           )}
 
-          {/* TOP-RIGHT FPS & KILL FEED */}
-          <div className="absolute right-4 top-3 flex flex-col items-end gap-1.5">
+          {/* TOP-RIGHT FPS & KILL FEED (max 3 lines on mobile, offset below Pause button) */}
+          <div className={`absolute right-3 flex flex-col items-end gap-1 ${isMobile ? 'top-14' : 'right-4 top-3 gap-1.5'}`}>
             {settings.showFpsPing && (
-              <div className="border border-[#ECE8E1]/15 bg-[#0F1923]/85 px-2.5 py-1">
-                <p className="mono text-[11px] tabular-nums text-[#ECE8E1]/75">
-                  {snap.fps} FPS · 14 MS · {Math.round((snap.renderScale || 1) * 100)}% · K/D {snap.kills}/{snap.deaths}
+              <div className="border border-[#ECE8E1]/15 bg-[#0F1923]/85 px-2 py-0.5 sm:px-2.5 sm:py-1">
+                <p className="mono text-[10px] tabular-nums text-[#ECE8E1]/75 sm:text-[11px]">
+                  {snap.fps} FPS · {Math.round((snap.renderScale || 1) * 100)}% · {snap.kills}/{snap.deaths}
                 </p>
               </div>
             )}
-            {snap.feed.map((f) => (
-              <div key={f.id} className="flex items-center gap-2 border-l-2 border-[#FF4655] bg-[#0F1923]/90 py-1 pl-1.5 pr-3 text-xs font-semibold uppercase tracking-[0.08em]">
-                <img src={portraits[heroId]} alt="" className="h-5 w-5 border border-[#00E5FF]/60 bg-[#1A2733] object-cover object-top" />
+            {visibleFeed.map((f) => (
+              <div key={f.id} className={`flex items-center gap-1.5 border-l-2 border-[#FF4655] bg-[#0F1923]/90 py-0.5 pl-1 pr-2 font-semibold uppercase tracking-[0.06em] ${isMobile ? 'text-[10px]' : 'gap-2 py-1 pl-1.5 pr-3 text-xs'}`}>
+                <img src={portraits[heroId]} alt="" className="h-4 w-4 border border-[#00E5FF]/60 bg-[#1A2733] object-cover object-top sm:h-5 sm:w-5" />
                 <span>{f.text}</span>
-                {f.hs && <span className="ml-1 text-[#FF4655]">HS</span>}
+                {f.hs && <span className="ml-0.5 text-[#FF4655]">HS</span>}
               </div>
             ))}
           </div>
@@ -183,95 +205,121 @@ export function Hud({ snap, heroId = 'cryo-nova', onResume, onLeave }: { snap: S
             </div>
           )}
 
-          {/* BOTTOM-LEFT HEALTH, SHIELD, JETPACK & ACTIVE BUFFS */}
-          <div className="absolute bottom-5 left-5 flex flex-col gap-2">
+          {/* BOTTOM-LEFT HEALTH, SHIELD, JETPACK & ACTIVE BUFFS (compact on mobile so joystick stays clear) */}
+          <div className={`absolute flex flex-col gap-1.5 ${isMobile ? 'left-3 top-[88px]' : 'bottom-5 left-5 gap-2'}`}>
             {(snap.invulnTimer > 0 || snap.speedBoostTimer > 0 || snap.damageBoostTimer > 0) && (
-              <div className="flex gap-1.5">
+              <div className="flex flex-wrap gap-1">
                 {snap.invulnTimer > 0 && (
-                  <span className="mono border border-[#38bdf8] bg-[#38bdf8]/15 px-2 py-0.5 text-[10px] font-bold uppercase text-[#38bdf8]">
-                    SPAWN SHIELD {snap.invulnTimer.toFixed(1)}S
+                  <span className="mono border border-[#38bdf8] bg-[#38bdf8]/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-[#38bdf8]">
+                    SHIELD {snap.invulnTimer.toFixed(1)}S
                   </span>
                 )}
                 {snap.speedBoostTimer > 0 && (
-                  <span className="mono border border-[#39ff88] bg-[#39ff88]/15 px-2 py-0.5 text-[10px] font-bold uppercase text-[#39ff88]">
-                    SPEED BOOST {snap.speedBoostTimer.toFixed(1)}S
+                  <span className="mono border border-[#39ff88] bg-[#39ff88]/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-[#39ff88]">
+                    SPEED {snap.speedBoostTimer.toFixed(1)}S
                   </span>
                 )}
                 {snap.damageBoostTimer > 0 && (
-                  <span className="mono border border-[#FF4655] bg-[#FF4655]/20 px-2 py-0.5 text-[10px] font-bold uppercase text-[#FF4655]">
-                    DMG BOOST {snap.damageBoostTimer.toFixed(1)}S
+                  <span className="mono border border-[#FF4655] bg-[#FF4655]/20 px-1.5 py-0.5 text-[9px] font-bold uppercase text-[#FF4655]">
+                    DMG {snap.damageBoostTimer.toFixed(1)}S
                   </span>
                 )}
               </div>
             )}
 
-            <div className="flex items-stretch gap-2">
-              <div className="flex items-center gap-3 border border-[#ECE8E1]/18 bg-[#0F1923]/90 px-4 py-2.5">
-                <Heart size={16} className="text-[#FF4655]" />
-                <span className="display w-11 text-3xl font-extrabold tabular-nums">{snap.hp}</span>
-                <div className="space-y-1.5">
-                  <Bar value={snap.hp} color={snap.hp < 35 ? '#FF4655' : '#ECE8E1'} />
-                  <Bar value={snap.armor} max={snap.maxArmor} color="#38bdf8" />
-                </div>
-                <Shield size={15} className="text-[#38bdf8]" />
+            <div className="flex items-stretch gap-1.5 sm:gap-2">
+              <div className={`flex items-center border border-[#ECE8E1]/18 bg-[#0F1923]/90 ${isMobile ? 'gap-2 px-2.5 py-1.5' : 'gap-3 px-4 py-2.5'}`}>
+                <Heart size={isMobile ? 13 : 16} className="text-[#FF4655]" />
+                <span className={`display font-extrabold tabular-nums ${isMobile ? 'w-7 text-xl' : 'w-11 text-3xl'}`}>{snap.hp}</span>
+                {!isMobile && (
+                  <div className="space-y-1.5">
+                    <Bar value={snap.hp} color={snap.hp < 35 ? '#FF4655' : '#ECE8E1'} />
+                    <Bar value={snap.armor} max={snap.maxArmor} color="#38bdf8" />
+                  </div>
+                )}
+                <Shield size={isMobile ? 12 : 15} className="text-[#38bdf8]" />
                 <span className="mono text-xs font-bold tabular-nums text-[#38bdf8]">{snap.armor}</span>
               </div>
 
-              <div className="flex flex-col justify-center border border-[#ECE8E1]/18 bg-[#0F1923]/90 px-3 py-1.5">
-                <span className="mono flex items-center gap-1 text-[9px] uppercase tracking-[0.16em] text-[#ECE8E1]/55">
-                  <Zap size={10} className="text-[#38e8ff]" /> JETPACK
-                </span>
-                <span className="mono text-xs font-bold tabular-nums text-[#38e8ff]">
-                  {snap.jetpackCd > 0 ? `${snap.jetpackCd.toFixed(1)}S` : 'READY'}
-                </span>
-              </div>
+              {!isMobile && (
+                <>
+                  <div className="flex flex-col justify-center border border-[#ECE8E1]/18 bg-[#0F1923]/90 px-3 py-1.5">
+                    <span className="mono flex items-center gap-1 text-[9px] uppercase tracking-[0.16em] text-[#ECE8E1]/55">
+                      <Zap size={10} className="text-[#38e8ff]" /> JETPACK
+                    </span>
+                    <span className="mono text-xs font-bold tabular-nums text-[#38e8ff]">
+                      {snap.jetpackCd > 0 ? `${snap.jetpackCd.toFixed(1)}S` : 'READY'}
+                    </span>
+                  </div>
 
-              <div className="flex flex-col justify-center border border-[#ECE8E1]/18 bg-[#0F1923]/90 px-3 py-1.5">
-                <span className="mono flex items-center gap-1 text-[9px] uppercase tracking-[0.16em] text-[#ECE8E1]/55">
-                  <Flame size={10} className="text-[#FF4655]" /> [G] BOMB
-                </span>
-                <span className="mono text-xs font-bold tabular-nums text-[#FF4655]">
-                  ×{snap.grenades}
-                </span>
-              </div>
+                  <div className="flex flex-col justify-center border border-[#ECE8E1]/18 bg-[#0F1923]/90 px-3 py-1.5">
+                    <span className="mono flex items-center gap-1 text-[9px] uppercase tracking-[0.16em] text-[#ECE8E1]/55">
+                      <Flame size={10} className="text-[#FF4655]" /> [G] BOMB
+                    </span>
+                    <span className="mono text-xs font-bold tabular-nums text-[#FF4655]">
+                      ×{snap.grenades}
+                    </span>
+                  </div>
 
-              {!snap.pvp && (
-                <div className="flex flex-col justify-center border border-[#ECE8E1]/18 bg-[#0F1923]/90 px-3 py-1.5">
-                  <span className="mono text-[9px] uppercase tracking-[0.16em] text-[#ECE8E1]/55">POINTS</span>
-                  <span className="display text-xl font-extrabold leading-none tabular-nums text-[#ffd35c]">${snap.money}</span>
-                </div>
+                  {!snap.pvp && (
+                    <div className="flex flex-col justify-center border border-[#ECE8E1]/18 bg-[#0F1923]/90 px-3 py-1.5">
+                      <span className="mono text-[9px] uppercase tracking-[0.16em] text-[#ECE8E1]/55">POINTS</span>
+                      <span className="display text-xl font-extrabold leading-none tabular-nums text-[#ffd35c]">${snap.money}</span>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>
 
-          {/* BOTTOM-RIGHT WEAPON SLOTS & AMMO */}
-          <div className="absolute bottom-5 right-5 flex flex-col items-end gap-2">
-            <div className="flex gap-1">
-              {WEAPON_ORDER.map((id) => {
-                const w = WEAPONS[id]
-                const active = id === snap.weapon
-                return (
-                  <div
-                    key={id}
-                    className={`mono flex h-7 items-center border px-2 text-[10px] font-bold uppercase tracking-[0.08em] ${
-                      active
-                        ? 'border-[#FF4655] bg-[#FF4655]/20 text-[#ECE8E1]'
-                        : 'border-[#ECE8E1]/15 bg-[#0F1923]/75 text-[#ECE8E1]/55'
-                    }`}
-                  >
-                    {w.slot} {w.name.split(' ')[0]}
-                  </div>
-                )
-              })}
+          {/* BOTTOM-RIGHT WEAPON SLOTS & AMMO (desktop full; mobile compact readout above weapon bar) */}
+          {!isMobile ? (
+            <div className="absolute bottom-5 right-5 flex flex-col items-end gap-2">
+              <div className="flex gap-1">
+                {WEAPON_ORDER.map((id) => {
+                  const w = WEAPONS[id]
+                  const active = id === snap.weapon
+                  return (
+                    <div
+                      key={id}
+                      className={`mono flex h-7 items-center border px-2 text-[10px] font-bold uppercase tracking-[0.08em] ${
+                        active
+                          ? 'border-[#FF4655] bg-[#FF4655]/20 text-[#ECE8E1]'
+                          : 'border-[#ECE8E1]/15 bg-[#0F1923]/75 text-[#ECE8E1]/55'
+                      }`}
+                    >
+                      {w.slot} {w.name.split(' ')[0]}
+                    </div>
+                  )
+                })}
+              </div>
+              <div className="border border-[#ECE8E1]/18 bg-[#0F1923]/90 px-5 py-2.5 text-right">
+                <p className="mono text-[10px] font-bold uppercase tracking-[0.18em] text-[#FF4655]">{def.name}</p>
+                <p className="display text-4xl font-extrabold leading-none tabular-nums">
+                  <span className={low ? 'text-[#FF4655]' : 'text-[#ECE8E1]'}>{snap.reloading ? '--' : snap.ammo}</span>
+                  <span className="text-xl text-[#ECE8E1]/45"> / {snap.reserve}</span>
+                </p>
+              </div>
             </div>
-            <div className="border border-[#ECE8E1]/18 bg-[#0F1923]/90 px-5 py-2.5 text-right">
-              <p className="mono text-[10px] font-bold uppercase tracking-[0.18em] text-[#FF4655]">{def.name}</p>
-              <p className="display text-4xl font-extrabold leading-none tabular-nums">
-                <span className={low ? 'text-[#FF4655]' : 'text-[#ECE8E1]'}>{snap.reloading ? '--' : snap.ammo}</span>
-                <span className="text-xl text-[#ECE8E1]/45"> / {snap.reserve}</span>
-              </p>
+          ) : (
+            <div className="absolute bottom-14 left-1/2 -translate-x-1/2 border border-[#ECE8E1]/18 bg-[#0F1923]/80 px-3 py-1 text-center">
+              <span className="mono text-[10px] font-bold tabular-nums">
+                <span className={low ? 'text-[#FF4655]' : 'text-[#ECE8E1]'}>{snap.reloading ? 'RLD' : snap.ammo}</span>
+                <span className="text-[#ECE8E1]/45">/{snap.reserve}</span>
+              </span>
             </div>
-          </div>
+          )}
+
+          {/* MOBILE MULTI-TOUCH FPS CONTROLS */}
+          {isMobile && mobileHandlers && !snap.paused && snap.respawnTimer <= 0 && (
+            <MobileControls
+              weapon={snap.weapon}
+              scoped={snap.scoped}
+              grenades={snap.grenades}
+              jetpackCd={snap.jetpackCd}
+              {...mobileHandlers}
+            />
+          )}
         </>
       )}
 

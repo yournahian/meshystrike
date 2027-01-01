@@ -5,6 +5,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
 import { buildSky } from './textures'
+import { isMobileDevice } from '@/lib/mobile'
 
 export type Quality = 'high' | 'balanced'
 
@@ -52,23 +53,46 @@ export interface RenderRig {
 }
 
 export function createRig(container: HTMLElement, quality: Quality): RenderRig {
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
-  const baseDpr = Math.min(window.devicePixelRatio || 1, 2)
+  const mobile = isMobileDevice()
+  const mobileLow = mobile && quality === 'balanced'
+  const renderer = new THREE.WebGLRenderer({
+    antialias: !mobile,
+    powerPreference: 'high-performance',
+  })
+  const baseDpr = mobile
+    ? mobileLow
+      ? 1.0
+      : Math.min(window.devicePixelRatio || 1, 1.25)
+    : Math.min(window.devicePixelRatio || 1, 2)
   let currentScale = 1.0
+  let contextLost = false
   renderer.setPixelRatio(baseDpr * currentScale)
-  renderer.shadowMap.enabled = true
+  renderer.shadowMap.enabled = !mobileLow
   renderer.shadowMap.type = THREE.PCFShadowMap
   renderer.toneMapping = THREE.ACESFilmicToneMapping
   renderer.toneMappingExposure = 0.9
   renderer.outputColorSpace = THREE.SRGBColorSpace
   container.appendChild(renderer.domElement)
+  renderer.domElement.classList.add('game-canvas-touch')
   renderer.domElement.style.width = '100%'
   renderer.domElement.style.height = '100%'
 
-  const scene = new THREE.Scene()
-  scene.fog = new THREE.Fog('#C9D6E3', 60, 220)
+  // Recover gracefully from iOS Safari / mobile WebGL context loss instead of staying black
+  const onCtxLost = (e: Event) => {
+    e.preventDefault()
+    contextLost = true
+  }
+  const onCtxRestored = () => {
+    contextLost = false
+    resize()
+  }
+  renderer.domElement.addEventListener('webglcontextlost', onCtxLost, false)
+  renderer.domElement.addEventListener('webglcontextrestored', onCtxRestored, false)
 
-  const camera = new THREE.PerspectiveCamera(90, 1, 0.05, 450)
+  const scene = new THREE.Scene()
+  scene.fog = mobile ? new THREE.Fog('#C9D6E3', 42, 150) : new THREE.Fog('#C9D6E3', 60, 220)
+
+  const camera = new THREE.PerspectiveCamera(90, 1, 0.05, mobile ? 260 : 450)
   camera.rotation.order = 'YXZ'
   scene.add(camera)
 
@@ -97,8 +121,8 @@ export function createRig(container: HTMLElement, quality: Quality): RenderRig {
 
   const sun = new THREE.DirectionalLight('#fff1d6', 2.2)
   sun.position.copy(sunDir).multiplyScalar(85)
-  sun.castShadow = true
-  const sm = quality === 'high' ? 2048 : 1024
+  sun.castShadow = !mobileLow
+  const sm = mobile ? 1024 : quality === 'high' ? 2048 : 1024
   sun.shadow.mapSize.set(sm, sm)
   sun.shadow.camera.left = -56
   sun.shadow.camera.right = 56
@@ -113,9 +137,9 @@ export function createRig(container: HTMLElement, quality: Quality): RenderRig {
 
   const composer = new EffectComposer(renderer)
   composer.addPass(new RenderPass(scene, camera))
-  // Selective bloom: threshold 0.9, strength 0.35, radius 0.4 (only small emissive accents bloom)
+  // Selective bloom on desktop high only (disabled on mobile for 60 FPS & low GPU memory)
   const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.35, 0.4, 0.9)
-  if (quality === 'high') composer.addPass(bloom)
+  if (!mobile && quality === 'high') composer.addPass(bloom)
   composer.addPass(new OutputPass())
   const finish = new ShaderPass(FinishShader)
   composer.addPass(finish)
@@ -185,8 +209,13 @@ export function createRig(container: HTMLElement, quality: Quality): RenderRig {
     },
     warmup,
     render: (_time) => {
+      if (contextLost) return
       sky.position.copy(camera.position)
-      composer.render()
+      if (mobile) {
+        renderer.render(scene, camera)
+      } else {
+        composer.render()
+      }
       // Draw first-person viewmodel in its own depth-cleared pass so gun & hands never clip walls
       renderer.autoClear = false
       renderer.clearDepth()
@@ -195,6 +224,8 @@ export function createRig(container: HTMLElement, quality: Quality): RenderRig {
     },
     resize,
     dispose: () => {
+      renderer.domElement.removeEventListener('webglcontextlost', onCtxLost)
+      renderer.domElement.removeEventListener('webglcontextrestored', onCtxRestored)
       composer.dispose()
       envRT.dispose()
       pmrem.dispose()

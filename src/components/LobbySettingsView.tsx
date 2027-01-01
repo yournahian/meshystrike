@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { Quality } from '@/game/renderSetup'
+import { MobileHudCustomizerModal } from './MobileControls'
 import {
   DEFAULT_SETTINGS,
   resetSettings,
@@ -38,6 +39,7 @@ export function LobbySettingsView({ onQuality }: Props) {
   const settings = useSettings()
   const [cat, setCat] = useState<SettingsCategory>('graphics')
   const [savedFlash, setSavedFlash] = useState(false)
+  const [hudEditor, setHudEditor] = useState(false)
 
   const setGfx = (preset: GraphicsPreset) => {
     updateSettings({ graphicsQuality: preset })
@@ -58,9 +60,10 @@ export function LobbySettingsView({ onQuality }: Props) {
 
   return (
     <div className="pointer-events-auto absolute inset-0 flex bg-[#0F1923]/96 backdrop-blur-md">
+      {hudEditor && <MobileHudCustomizerModal onClose={() => setHudEditor(false)} />}
       {/* LEFT VERTICAL CATEGORY TABS */}
-      <aside className="flex w-60 shrink-0 flex-col border-r border-[#ECE8E1]/15 px-6 py-8">
-        <div className="space-y-4">
+      <aside className="flex w-36 shrink-0 flex-col border-r border-[#ECE8E1]/15 px-3 py-4 sm:w-60 sm:px-6 sm:py-8">
+        <div className="space-y-2 sm:space-y-4">
           {CATEGORIES.map((c) => {
             const active = cat === c.id
             return (
@@ -68,7 +71,7 @@ export function LobbySettingsView({ onQuality }: Props) {
                 key={c.id}
                 type="button"
                 onClick={() => setCat(c.id)}
-                className={`display relative flex w-full items-center py-1 pl-4 text-left text-3xl font-extrabold uppercase tracking-[0.05em] transition-colors ${
+                className={`display relative flex min-h-[44px] w-full items-center py-1 pl-3 text-left text-xl font-extrabold uppercase tracking-[0.05em] transition-colors sm:pl-4 sm:text-3xl ${
                   active ? 'text-[#ECE8E1]' : 'text-[#ECE8E1]/50 hover:text-[#ECE8E1]/85'
                 }`}
               >
@@ -81,7 +84,7 @@ export function LobbySettingsView({ onQuality }: Props) {
       </aside>
 
       {/* RIGHT SETTINGS PANEL */}
-      <div className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-10 py-8 lg:px-14">
+      <div className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-4 py-4 sm:px-10 sm:py-8 lg:px-14">
         <div className="max-w-4xl divide-y divide-[#ECE8E1]/16">
           {/* GRAPHICS QUALITY (shown in Graphics & General) */}
           {(cat === 'graphics' || cat === 'general') && (
@@ -162,27 +165,87 @@ export function LobbySettingsView({ onQuality }: Props) {
             </div>
           )}
 
-          {/* ADS ZOOM SENSITIVITY (Controls tab) */}
+          {/* ADS ZOOM SENSITIVITY & MOBILE TOUCH CONTROLS (Controls tab) */}
           {cat === 'controls' && (
-            <div className="flex flex-wrap items-center justify-between gap-4 py-5">
-              <span className="display w-56 text-xl font-bold uppercase tracking-[0.06em] text-[#ECE8E1]">
-                ADS ZOOM RATIO
-              </span>
-              <div className="flex flex-1 items-center gap-6 max-w-xl">
-                <input
-                  type="range"
-                  min={0.3}
-                  max={1.8}
-                  step={0.05}
-                  value={settings.zoom}
-                  onChange={(e) => updateSettings({ zoom: Number(e.target.value) })}
-                  className="h-1.5 flex-1 cursor-pointer appearance-none bg-[#ECE8E1]/25 accent-[#FF4655]"
-                />
-                <span className="mono w-14 text-right text-sm font-bold tabular-nums text-[#ECE8E1]">
-                  {settings.zoom.toFixed(2)}
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-4 py-4 sm:py-5">
+                <span className="display w-56 text-lg font-bold uppercase tracking-[0.06em] text-[#ECE8E1] sm:text-xl">
+                  TOUCH LOOK SENSITIVITY
                 </span>
+                <div className="flex flex-1 items-center gap-6 max-w-xl">
+                  <input
+                    type="range"
+                    min={0.3}
+                    max={3.0}
+                    step={0.05}
+                    value={settings.touchSensitivity}
+                    onChange={(e) => updateSettings({ touchSensitivity: Number(e.target.value) })}
+                    className="h-1.5 flex-1 cursor-pointer appearance-none bg-[#ECE8E1]/25 accent-[#FF4655]"
+                  />
+                  <span className="mono w-14 text-right text-sm font-bold tabular-nums text-[#ECE8E1]">
+                    {settings.touchSensitivity.toFixed(2)}
+                  </span>
+                </div>
               </div>
-            </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-4 py-4 sm:py-5">
+                <span className="display w-56 text-lg font-bold uppercase tracking-[0.06em] text-[#ECE8E1] sm:text-xl">
+                  AUTO-FIRE (MOBILE)
+                </span>
+                <div className="grid flex-1 grid-cols-2 gap-3 max-w-xs">
+                  {[true, false].map((on) => {
+                    const active = settings.autoFire === on
+                    return (
+                      <button
+                        key={String(on)}
+                        type="button"
+                        onClick={() => updateSettings({ autoFire: on })}
+                        className={`mono h-11 border text-xs font-bold uppercase tracking-[0.18em] transition-colors ${
+                          active
+                            ? 'border-[#FF4655] bg-[#FF4655] text-[#ECE8E1]'
+                            : 'border-[#ECE8E1]/35 bg-transparent text-[#ECE8E1]/80 hover:border-[#ECE8E1]'
+                        }`}
+                      >
+                        {on ? 'ON' : 'OFF'}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-4 py-4 sm:py-5">
+                <span className="display w-56 text-lg font-bold uppercase tracking-[0.06em] text-[#ECE8E1] sm:text-xl">
+                  TOUCH HUD LAYOUT
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setHudEditor(true)}
+                  className="mono h-11 border border-[#FF4655] bg-[#FF4655]/15 px-6 text-xs font-bold uppercase tracking-[0.18em] text-[#ECE8E1] transition-colors hover:bg-[#FF4655]"
+                >
+                  CUSTOMIZE HUD
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-4 py-4 sm:py-5">
+                <span className="display w-56 text-lg font-bold uppercase tracking-[0.06em] text-[#ECE8E1] sm:text-xl">
+                  ADS ZOOM RATIO
+                </span>
+                <div className="flex flex-1 items-center gap-6 max-w-xl">
+                  <input
+                    type="range"
+                    min={0.3}
+                    max={1.8}
+                    step={0.05}
+                    value={settings.zoom}
+                    onChange={(e) => updateSettings({ zoom: Number(e.target.value) })}
+                    className="h-1.5 flex-1 cursor-pointer appearance-none bg-[#ECE8E1]/25 accent-[#FF4655]"
+                  />
+                  <span className="mono w-14 text-right text-sm font-bold tabular-nums text-[#ECE8E1]">
+                    {settings.zoom.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+            </>
           )}
 
           {/* FOV (shown in Graphics & General) */}

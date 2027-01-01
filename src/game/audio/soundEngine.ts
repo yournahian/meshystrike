@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { isMobileDevice } from '@/lib/mobile'
 import type { WeaponId } from '../types'
 
 export const AUDIO_MANIFEST = [
@@ -158,6 +159,8 @@ export class SoundEngine {
 
   // Per-weapon active voice pool (max 6 concurrent voices per weapon)
   private weaponVoices = new Map<WeaponId, AudioBufferSourceNode[]>()
+  private activeSfxVoices: AudioBufferSourceNode[] = []
+  private readonly isMobile = isMobileDevice()
   private stepIdx = 0
   private lastHoverAt = 0
   private unlockBound = false
@@ -165,7 +168,12 @@ export class SoundEngine {
   constructor() {
     if (typeof document !== 'undefined') {
       const probe = document.createElement('audio')
-      this.preferredExt = probe.canPlayType('audio/ogg; codecs="vorbis"') ? '.ogg' : '.mp3'
+      // Prefer .mp3 on mobile/Safari for lighter hardware-decoded audio; .ogg on desktop
+      this.preferredExt = this.isMobile
+        ? '.mp3'
+        : probe.canPlayType('audio/ogg; codecs="vorbis"')
+          ? '.ogg'
+          : '.mp3'
     }
     this.bindAutoUnlock()
   }
@@ -177,6 +185,7 @@ export class SoundEngine {
       this.resume()
       if (this.ctx && this.ctx.state === 'running') {
         window.removeEventListener('pointerdown', unlock, true)
+        window.removeEventListener('touchstart', unlock, true)
         window.removeEventListener('keydown', unlock, true)
         if (this.pendingTrack) {
           const track = this.pendingTrack
@@ -186,7 +195,13 @@ export class SoundEngine {
       }
     }
     window.addEventListener('pointerdown', unlock, true)
+    window.addEventListener('touchstart', unlock, true)
     window.addEventListener('keydown', unlock, true)
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && this.ctx && this.ctx.state === 'suspended') {
+        void this.ctx.resume()
+      }
+    })
   }
 
   resume() {
@@ -407,6 +422,19 @@ export class SoundEngine {
       panner.connect(dest)
     } else {
       gain.connect(dest)
+    }
+
+    // Limit simultaneous SFX voices to 16 on mobile to prevent audio glitching & CPU spikes
+    if (this.isMobile && opts.bus !== 'music') {
+      while (this.activeSfxVoices.length >= 16) {
+        const oldest = this.activeSfxVoices.shift()
+        try { oldest?.stop() } catch { /* ignore */ }
+      }
+      this.activeSfxVoices.push(src)
+      src.addEventListener('ended', () => {
+        const i = this.activeSfxVoices.indexOf(src)
+        if (i >= 0) this.activeSfxVoices.splice(i, 1)
+      })
     }
 
     src.start(ctx.currentTime)
