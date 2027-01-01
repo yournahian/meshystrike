@@ -54,23 +54,21 @@ export interface RenderRig {
 
 export function createRig(container: HTMLElement, quality: Quality): RenderRig {
   const mobile = isMobileDevice()
-  const mobileLow = mobile && quality === 'balanced'
   const renderer = new THREE.WebGLRenderer({
-    antialias: !mobile,
+    antialias: true,
     powerPreference: 'high-performance',
   })
+  // Crisp DPR on phones (1.5 on balanced/medium, 1.75 on high) so 3D models & arena look sharp
   const baseDpr = mobile
-    ? mobileLow
-      ? 1.0
-      : Math.min(window.devicePixelRatio || 1, 1.25)
+    ? Math.min(window.devicePixelRatio || 1, quality === 'high' ? 1.75 : 1.5)
     : Math.min(window.devicePixelRatio || 1, 2)
   let currentScale = 1.0
   let contextLost = false
   renderer.setPixelRatio(baseDpr * currentScale)
-  renderer.shadowMap.enabled = !mobileLow
+  renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFShadowMap
   renderer.toneMapping = THREE.ACESFilmicToneMapping
-  renderer.toneMappingExposure = 0.9
+  renderer.toneMappingExposure = mobile ? 0.96 : 0.9
   renderer.outputColorSpace = THREE.SRGBColorSpace
   container.appendChild(renderer.domElement)
   renderer.domElement.classList.add('game-canvas-touch')
@@ -121,7 +119,7 @@ export function createRig(container: HTMLElement, quality: Quality): RenderRig {
 
   const sun = new THREE.DirectionalLight('#fff1d6', 2.2)
   sun.position.copy(sunDir).multiplyScalar(85)
-  sun.castShadow = !mobileLow
+  sun.castShadow = true
   const sm = mobile ? 1024 : quality === 'high' ? 2048 : 1024
   sun.shadow.mapSize.set(sm, sm)
   sun.shadow.camera.left = -56

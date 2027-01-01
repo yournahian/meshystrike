@@ -2,11 +2,11 @@ import { useState } from 'react'
 import { Flame, Heart, LogOut, Shield, SlidersHorizontal, Zap } from 'lucide-react'
 import { useHeroPortraits } from '@/game/portraits/renderHeroPortrait'
 import { WEAPONS, WEAPON_ORDER, type Snapshot } from '@/game/types'
-import { useIsMobile } from '@/lib/mobile'
+import { useIsMobile, useLivePing } from '@/lib/mobile'
 import { useSettings } from '@/lib/settings'
 import { DamageFX } from './DamageFX'
 import { LockPulse } from './LockPulse'
-import { MobileControls, type MobileControlHandlers } from './MobileControls'
+import { MobileControls, MobileHudCustomizerModal, type MobileControlHandlers } from './MobileControls'
 import { OpticOverlay } from './OpticOverlay'
 import { PvpHud } from './PvpHud'
 import { SettingsPanel } from './SettingsPanel'
@@ -93,8 +93,12 @@ export function Hud({
   const portraits = useHeroPortraits()
   const isMobile = useIsMobile()
   const [showSettings, setShowSettings] = useState(false)
+  const [showHudCustomizer, setShowHudCustomizer] = useState(false)
   const low = snap.ammo <= Math.ceil(def.mag * 0.25)
   const live = snap.phase === 'live' || snap.phase === 'roundEnd'
+  const pingMs = useLivePing(live)
+  const pingColor =
+    pingMs === null ? 'text-[#ECE8E1]/60' : pingMs < 75 ? 'text-[#39ff88]' : pingMs < 150 ? 'text-[#f59e0b]' : 'text-[#FF4655]'
   const visibleFeed = isMobile ? snap.feed.slice(-3) : snap.feed
 
   return (
@@ -184,8 +188,10 @@ export function Hud({
           <div className={`absolute right-3 flex flex-col items-end gap-1 ${isMobile ? 'top-14' : 'right-4 top-3 gap-1.5'}`}>
             {settings.showFpsPing && (
               <div className="border border-[#ECE8E1]/15 bg-[#0F1923]/85 px-2 py-0.5 sm:px-2.5 sm:py-1">
-                <p className="mono text-[10px] tabular-nums text-[#ECE8E1]/75 sm:text-[11px]">
-                  {snap.fps} FPS · {Math.round((snap.renderScale || 1) * 100)}% · {snap.kills}/{snap.deaths}
+                <p className="mono text-[10px] tabular-nums text-[#ECE8E1]/80 sm:text-[11px]">
+                  {snap.fps} FPS ·{' '}
+                  <span className={pingColor}>{pingMs !== null ? `${pingMs} MS` : '-- MS'}</span> ·{' '}
+                  {snap.kills}/{snap.deaths}
                 </p>
               </div>
             )}
@@ -346,22 +352,33 @@ export function Hud({
         </div>
       )}
 
+      {showHudCustomizer && <MobileHudCustomizerModal onClose={() => setShowHudCustomizer(false)} />}
+
       {snap.paused && live && (
         <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#0F1923]/80 p-4 backdrop-blur-md">
-          <div className="w-full max-w-md border border-[#ECE8E1]/20 bg-[#0F1923] p-6 shadow-2xl">
+          <div className="max-h-[92dvh] w-full max-w-md overflow-y-auto border border-[#ECE8E1]/20 bg-[#0F1923] p-5 shadow-2xl sm:p-6">
             <p className="mono text-[10px] font-bold uppercase tracking-[0.22em] text-[#FF4655]">MESHY STRIKE // 5V5 TDM</p>
-            <h2 className="display mt-1 text-4xl font-extrabold uppercase">PAUSED</h2>
-            <div className="mt-5 flex flex-col gap-2">
+            <h2 className="display mt-1 text-3xl font-extrabold uppercase sm:text-4xl">PAUSED</h2>
+            <div className="mt-4 flex flex-col gap-2">
               <button
                 type="button"
                 onClick={() => {
                   setShowSettings(false)
                   onResume()
                 }}
-                className="display h-12 w-full bg-[#FF4655] text-xl font-extrabold uppercase tracking-[0.08em] text-[#ECE8E1] hover:bg-[#ff5b69]"
+                className="display h-11 w-full bg-[#FF4655] text-xl font-extrabold uppercase tracking-[0.08em] text-[#ECE8E1] hover:bg-[#ff5b69]"
               >
                 RESUME MATCH
               </button>
+              {isMobile && (
+                <button
+                  type="button"
+                  onClick={() => setShowHudCustomizer(true)}
+                  className="mono flex h-10 w-full items-center justify-center gap-2 border border-[#FF4655]/70 bg-[#FF4655]/15 text-xs font-bold uppercase tracking-[0.16em] text-[#ECE8E1]"
+                >
+                  CUSTOMIZE TOUCH BUTTONS
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowSettings((v) => !v)}

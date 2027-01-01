@@ -82,25 +82,42 @@ export function haptic(pattern: number | number[]): void {
   }
 }
 
-/** Auto-detects safe default graphics preset on mobile using GPU info + hardware specs. */
+/** Auto-detects crisp default graphics preset on mobile (MEDIUM by default on modern phones). */
 export function detectAutoGraphicsQuality(): GraphicsPreset {
   if (!isMobileDevice()) return 'high'
   try {
-    const cores = navigator.hardwareConcurrency ?? 4
+    const cores = navigator.hardwareConcurrency ?? 6
     const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4
-    let gpu = ''
-    const c = document.createElement('canvas')
-    const gl = c.getContext('webgl2') || c.getContext('webgl')
-    if (gl) {
-      const dbg = gl.getExtension('WEBGL_debug_renderer_info')
-      if (dbg) gpu = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '').toLowerCase()
-    }
-    const lowGpu = /mali-g5|mali-g3|mali-t|adreno\s*(5|61|62|63|3|4)|powervr|swiftshader|llvmpipe/.test(gpu)
-    if (lowGpu || cores <= 4 || mem <= 3) return 'low'
+    if (cores <= 2 || mem <= 2) return 'low'
     return 'medium'
   } catch {
-    return 'low'
+    return 'medium'
   }
+}
+
+/** Measures real RTT ping (ms) against the live Cloudflare multiplayer edge every 3.5 seconds. */
+export function useLivePing(active: boolean): number | null {
+  const [ping, setPing] = useState<number | null>(null)
+  useEffect(() => {
+    if (!active) return
+    let alive = true
+    const measure = async () => {
+      const t0 = performance.now()
+      try {
+        await fetch('https://meshy-strike-mp.meshystrike.workers.dev/health', { cache: 'no-store' })
+        if (alive) setPing(Math.max(1, Math.round(performance.now() - t0)))
+      } catch {
+        // offline or transient hiccup
+      }
+    }
+    void measure()
+    const id = window.setInterval(() => void measure(), 3500)
+    return () => {
+      alive = false
+      window.clearInterval(id)
+    }
+  }, [active])
+  return ping
 }
 
 // ---------- Customizable Mobile HUD Layout (persisted in localStorage) ----------

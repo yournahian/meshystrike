@@ -71,6 +71,7 @@ export function MobileControls({
   const lookPtr = useRef<number | null>(null)
   const lookLast = useRef({ x: 0, y: 0 })
   const firePtrs = useRef(new Set<number>())
+  const fireDragLast = useRef<Map<number, { x: number; y: number }>>(new Map())
   const weaponSwipeStart = useRef<number | null>(null)
 
   const setBtnState = (k: string, down: boolean) => {
@@ -186,7 +187,20 @@ export function MobileControls({
         style={{ touchAction: 'none' }}
       />
 
-      {/* FLOATING JOYSTICK VISUAL */}
+      {/* FLOATING JOYSTICK VISUAL (shows subtle resting ring on bottom-left, snaps to left thumb on touch) */}
+      {!joy.active && (
+        <div
+          className="pointer-events-none fixed bottom-7 left-10 z-20 flex items-center justify-center rounded-full border border-[#ECE8E1]/25 bg-[#0F1923]/30"
+          style={{
+            left: 'max(36px, env(safe-area-inset-left))',
+            bottom: 'max(26px, env(safe-area-inset-bottom))',
+            width: JOY_RADIUS * 1.85,
+            height: JOY_RADIUS * 1.85,
+          }}
+        >
+          <div className="h-10 w-10 rounded-full border border-[#ECE8E1]/40 bg-[#ECE8E1]/15" />
+        </div>
+      )}
       {joy.active && (
         <div
           className="pointer-events-none fixed z-30 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#ECE8E1]/35 bg-[#0F1923]/45"
@@ -244,20 +258,34 @@ export function MobileControls({
         <Flame size={24} />
       </button>
 
-      {/* RIGHT-THUMB PRIMARY FIRE BUTTON (80px) */}
+      {/* RIGHT-THUMB PRIMARY FIRE BUTTON (80px — COD Mobile style: hold + drag aims while shooting!) */}
       <button
         type="button"
         aria-label="Fire Weapon"
         onPointerDown={(e) => {
           e.stopPropagation()
           e.currentTarget.setPointerCapture(e.pointerId)
+          fireDragLast.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
           updateFireState(e.pointerId, true, 'fireRight')
+        }}
+        onPointerMove={(e) => {
+          const prev = fireDragLast.current.get(e.pointerId)
+          if (!prev) return
+          e.stopPropagation()
+          const dx = e.clientX - prev.x
+          const dy = e.clientY - prev.y
+          fireDragLast.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+          if (dx !== 0 || dy !== 0) onLook(dx, dy)
         }}
         onPointerUp={(e) => {
           e.stopPropagation()
+          fireDragLast.current.delete(e.pointerId)
           updateFireState(e.pointerId, false, 'fireRight')
         }}
-        onPointerCancel={(e) => updateFireState(e.pointerId, false, 'fireRight')}
+        onPointerCancel={(e) => {
+          fireDragLast.current.delete(e.pointerId)
+          updateFireState(e.pointerId, false, 'fireRight')
+        }}
         className={`fixed bottom-7 right-6 z-40 h-[80px] w-[80px] rounded-full border-2 ${btnCls(!!pressed.fireRight)}`}
         style={{
           right: 'max(22px, env(safe-area-inset-right))',
