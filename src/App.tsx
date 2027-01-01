@@ -11,7 +11,7 @@ import { MatchLoadingScreen } from '@/components/MatchLoadingScreen'
 import type { MobileControlHandlers } from '@/components/MobileControls'
 import type { OnlineKind } from '@/components/MultiplayerCard'
 import { ResultPanel } from '@/components/ResultPanel'
-import { RotatePhoneOverlay } from '@/components/RotatePhoneOverlay'
+import { MobileFullscreenPrompt, RotatePhoneOverlay } from '@/components/RotatePhoneOverlay'
 import { playUiClick, playUiHover, soundEngine } from '@/game/audio'
 import type { ArcStrikeEngine } from '@/game/engine'
 import { cleanName, type ClientMsg } from '@/game/mpShared'
@@ -173,10 +173,10 @@ export default function App() {
     setOutfitTint(allowed && outfit ? outfit.tint : null)
   }, [equipped.outfit, account?.ownedItems, hasPass])
 
-  // Only simulate the in-game Three.js arena while actively in a match
+  // Only simulate the in-game Three.js arena while actively in a match (and rotated to landscape on mobile)
   useEffect(() => {
-    engine?.suspend(screen !== 'game' || gallery)
-  }, [engine, screen, gallery])
+    engine?.suspend(screen !== 'game' || gallery || (isMobile && isPortrait))
+  }, [engine, screen, gallery, isMobile, isPortrait])
 
   useEffect(() => {
     if (!engine || screen !== 'game') return
@@ -286,7 +286,9 @@ export default function App() {
     <div className="fixed inset-0 h-[100dvh] w-screen overflow-hidden bg-[var(--bg)]">
       <GameCanvas quality={quality} onEngine={setEngine} onMatchEnd={onMatchEnd} onPvpClosed={onPvpClosed} />
 
-      {isMobile && isPortrait && screen === 'game' && <RotatePhoneOverlay />}
+      {/* Phone-only: block entire game in portrait until rotated, then prompt fullscreen in landscape */}
+      {isMobile && isPortrait && <RotatePhoneOverlay />}
+      {isMobile && !isPortrait && screen !== 'boot' && <MobileFullscreenPrompt />}
 
       {screen === 'game' && snap && (
         <Hud
