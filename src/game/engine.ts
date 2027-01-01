@@ -420,7 +420,8 @@ export class ArcStrikeEngine {
 
   setSensitivity(s: Settings) {
     this.sens = s
-    this.audio.setVolumes(s.music, s.musicVolume, s.sfxVolume)
+    this.audio.setVolumes(s.music, s.musicVolume, s.sfxVolume, s.voiceVolume)
+    this.rig.setGraphicsPreset(s.graphicsQuality)
   }
 
   /** Builds toward clutch moments: fewer enemies left, low health, or the last seconds of a match. */

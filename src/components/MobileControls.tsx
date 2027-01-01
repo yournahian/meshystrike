@@ -454,7 +454,7 @@ export function MobileHudCustomizerModal({ onClose }: { onClose: () => void }) {
 
   return (
     <div
-      className="esports-ui fixed inset-0 z-[90] h-[100dvh] w-screen overflow-hidden bg-[#0F1923]/96 text-[#ECE8E1] select-none"
+      className="esports-ui pointer-events-auto fixed inset-0 z-[90] h-[100dvh] w-screen overflow-hidden bg-[#0F1923]/96 text-[#ECE8E1] select-none"
       style={{ touchAction: 'none' }}
     >
       {/* Top Toolbar */}
@@ -506,12 +506,16 @@ export function MobileHudCustomizerModal({ onClose }: { onClose: () => void }) {
           <div
             key={c.id}
             onPointerDown={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
               e.currentTarget.setPointerCapture(e.pointerId)
               setSelected(c.id)
               dragRef.current = { id: c.id, sx: e.clientX, sy: e.clientY, ox: t.dx, oy: t.dy }
             }}
             onPointerMove={(e) => {
               if (!dragRef.current || dragRef.current.id !== c.id) return
+              e.preventDefault()
+              e.stopPropagation()
               const dx = dragRef.current.ox + (e.clientX - dragRef.current.sx)
               const dy = dragRef.current.oy + (e.clientY - dragRef.current.sy)
               updateMobileHudLayout(c.id, {
@@ -519,15 +523,19 @@ export function MobileHudCustomizerModal({ onClose }: { onClose: () => void }) {
                 dy: Math.max(-200, Math.min(200, Math.round(dy))),
               })
             }}
-            onPointerUp={() => {
+            onPointerUp={(e) => {
+              e.stopPropagation()
               dragRef.current = null
             }}
-            className={`mono fixed flex cursor-grab items-center justify-center border-2 text-center text-[10px] font-bold uppercase active:cursor-grabbing ${c.anchorClass} ${
+            onPointerCancel={() => {
+              dragRef.current = null
+            }}
+            className={`mono pointer-events-auto fixed flex cursor-grab items-center justify-center border-2 text-center text-[10px] font-bold uppercase active:cursor-grabbing ${c.anchorClass} ${
               isSel
                 ? 'z-20 border-[#FF4655] bg-[#FF4655]/45 text-[#ECE8E1]'
                 : 'z-10 border-[#ECE8E1]/40 bg-[#162331]/80 text-[#ECE8E1]/80'
             }`}
-            style={{ transform: `translate(${t.dx}px, ${t.dy}px) scale(${t.scale})` }}
+            style={{ touchAction: 'none', transform: `translate(${t.dx}px, ${t.dy}px) scale(${t.scale})` }}
           >
             {c.label}
           </div>

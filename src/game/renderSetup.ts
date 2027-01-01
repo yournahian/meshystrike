@@ -6,6 +6,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
 import { buildSky } from './textures'
 import { isMobileDevice } from '@/lib/mobile'
+import type { GraphicsPreset } from '@/lib/settings'
 
 export type Quality = 'high' | 'balanced'
 
@@ -46,6 +47,7 @@ export interface RenderRig {
   setDamage: (v: number) => void
   setFov: (fov: number) => void
   setBlur: (motion: number, gun: number) => void
+  setGraphicsPreset: (preset: GraphicsPreset) => void
   warmup: () => Promise<void>
   render: (time: number) => void
   resize: () => void
@@ -55,20 +57,21 @@ export interface RenderRig {
 export function createRig(container: HTMLElement, quality: Quality): RenderRig {
   const mobile = isMobileDevice()
   const renderer = new THREE.WebGLRenderer({
-    antialias: true,
+    // MSAA on tile-based mobile GPUs cuts FPS in half; DPR scaling gives sharp edges at 60 FPS
+    antialias: !mobile,
     powerPreference: 'high-performance',
   })
-  // Crisp DPR on phones (1.5 on balanced/medium, 1.75 on high) so 3D models & arena look sharp
-  const baseDpr = mobile
-    ? Math.min(window.devicePixelRatio || 1, quality === 'high' ? 1.75 : 1.5)
+  let baseDpr = mobile
+    ? Math.min(window.devicePixelRatio || 1, quality === 'high' ? 1.45 : 1.1)
     : Math.min(window.devicePixelRatio || 1, 2)
   let currentScale = 1.0
   let contextLost = false
   renderer.setPixelRatio(baseDpr * currentScale)
-  renderer.shadowMap.enabled = true
-  renderer.shadowMap.type = THREE.PCFShadowMap
+  // On mobile, shadows only on HIGH so LOW/MEDIUM run at smooth 50-60 FPS (avoids 2x geometry pass)
+  renderer.shadowMap.enabled = mobile ? quality === 'high' : true
+  renderer.shadowMap.type = mobile ? THREE.BasicShadowMap : THREE.PCFShadowMap
   renderer.toneMapping = THREE.ACESFilmicToneMapping
-  renderer.toneMappingExposure = mobile ? 0.96 : 0.9
+  renderer.toneMappingExposure = mobile ? 1.0 : 0.9
   renderer.outputColorSpace = THREE.SRGBColorSpace
   container.appendChild(renderer.domElement)
   renderer.domElement.classList.add('game-canvas-touch')
@@ -119,8 +122,8 @@ export function createRig(container: HTMLElement, quality: Quality): RenderRig {
 
   const sun = new THREE.DirectionalLight('#fff1d6', 2.2)
   sun.position.copy(sunDir).multiplyScalar(85)
-  sun.castShadow = true
-  const sm = mobile ? 1024 : quality === 'high' ? 2048 : 1024
+  sun.castShadow = mobile ? quality === 'high' : true
+  const sm = mobile ? 512 : quality === 'high' ? 2048 : 1024
   sun.shadow.mapSize.set(sm, sm)
   sun.shadow.camera.left = -56
   sun.shadow.camera.right = 56
@@ -204,6 +207,28 @@ export function createRig(container: HTMLElement, quality: Quality): RenderRig {
         camera.fov = fov
         camera.updateProjectionMatrix()
       }
+    },
+    setGraphicsPreset: (preset) => {
+      const dpr = window.devicePixelRatio || 1
+      if (mobile) {
+        baseDpr = preset === 'low' ? 0.85 : preset === 'medium' ? Math.min(dpr, 1.15) : Math.min(dpr, 1.5)
+        const wantShadows = preset === 'high'
+        renderer.shadowMap.enabled = wantShadows
+        sun.castShadow = wantShadows
+        scene.fog =
+          preset === 'low'
+            ? new THREE.Fog('#C9D6E3', 36, 125)
+            : preset === 'medium'
+              ? new THREE.Fog('#C9D6E3', 48, 165)
+              : new THREE.Fog('#C9D6E3', 60, 220)
+        camera.far = preset === 'low' ? 200 : preset === 'medium' ? 260 : 400
+      } else {
+        baseDpr = preset === 'low' ? 1.0 : preset === 'medium' ? Math.min(dpr, 1.5) : Math.min(dpr, 2)
+        renderer.shadowMap.enabled = preset !== 'low'
+        sun.castShadow = preset !== 'low'
+      }
+      camera.updateProjectionMatrix()
+      resize()
     },
     warmup,
     render: (_time) => {
