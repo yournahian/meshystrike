@@ -1,8 +1,8 @@
 import * as THREE from 'three'
 import type { AABB } from './collision'
 
-const HALF = 32
-const N = 64
+const HALF = 50
+const N = 100
 
 class MinHeap {
   private f: number[] = []

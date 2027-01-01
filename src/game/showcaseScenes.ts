@@ -114,7 +114,7 @@ export function buildArmory(): ShowScene {
         rifle.group.visible = true
       })
   }
-  setWeapon('ar47')
+  setWeapon('voidcore')
 
   // Realistic balanced gunsmith studio lighting (preserves real dark metal, polymer & carbon-fiber textures with zero white blowout)
   g.add(new THREE.AmbientLight('#c7d2e0', 0.38))
@@ -420,157 +420,78 @@ export function buildSound(): ShowScene {
 export function buildHangar(): ShowScene {
   const g = new THREE.Group()
   const owned: { dispose: () => void }[] = []
-  const tex = buildTextures()
-  for (const set of [tex.plaster, tex.sand, tex.concrete, tex.wood, tex.metal]) owned.push(set.map, set.bump)
 
-  // each surface gets its own texture repeat
-  const tiled = (set: { map: THREE.Texture; bump: THREE.Texture }, rx: number, ry: number, color: string, rough = 0.9) => {
-    const map = set.map.clone()
-    const bump = set.bump.clone()
-    for (const t of [map, bump]) {
-      t.wrapS = t.wrapT = THREE.RepeatWrapping
-      t.repeat.set(rx, ry)
-      t.needsUpdate = true
-      owned.push(t)
-    }
-    return track(owned, new THREE.MeshStandardMaterial({ map, bumpMap: bump, bumpScale: 0.6, color, roughness: rough }))
-  }
-  const sandMat = tiled(tex.sand, 9, 9, '#ead7a6')
-  const wallMat = tiled(tex.plaster, 7, 2.4, '#e6cf9d')
-  const roofMat = track(owned, new THREE.MeshStandardMaterial({ color: '#6f6857', roughness: 0.8, metalness: 0.2 }))
-  const beamMat = track(owned, new THREE.MeshStandardMaterial({ color: '#3d4148', roughness: 0.55, metalness: 0.7 }))
-  const woodMat = tiled(tex.wood, 1, 1, '#c79a63', 0.85)
-  const bagMat = track(owned, new THREE.MeshStandardMaterial({ color: '#c9b283', roughness: 1 }))
-  const olive = track(owned, new THREE.MeshStandardMaterial({ color: '#4d5c3f', roughness: 0.6, metalness: 0.5 }))
-  const orange = track(owned, new THREE.MeshStandardMaterial({ color: '#e8793a', roughness: 0.7 }))
-  const paint = track(owned, new THREE.MeshStandardMaterial({ color: '#e9b83a', roughness: 0.6 }))
+  // Sleek dark matte slate-navy Tech Outpost minimalist showcase stage (#0F1923)
+  const floorMat = track(owned, new THREE.MeshStandardMaterial({ color: '#0f1923', roughness: 0.82, metalness: 0.22 }))
+  const deckMat = track(owned, new THREE.MeshStandardMaterial({ color: '#162331', roughness: 0.52, metalness: 0.55 }))
+  const wallMat = track(owned, new THREE.MeshStandardMaterial({ color: '#131f2c', roughness: 0.85, metalness: 0.2 }))
+  const trimMat = track(owned, new THREE.MeshBasicMaterial({ color: '#ff4655', toneMapped: false }))
+  const lineMat = track(owned, new THREE.MeshBasicMaterial({ color: '#ece8e1', transparent: true, opacity: 0.16, toneMapped: false }))
 
-  const mesh = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, ry = 0) => {
-    track(owned, geo)
-    const m = new THREE.Mesh(geo, mat)
-    m.position.set(x, y, z)
-    m.rotation.y = ry
-    m.castShadow = true
-    m.receiveShadow = true
-    g.add(m)
-    return m
-  }
-  const box = (w: number, h: number, d: number, mat: THREE.Material, x: number, y: number, z: number, ry = 0) => mesh(new THREE.BoxGeometry(w, h, d), mat, x, y, z, ry)
-
-  // floor and walls
-  const floor = mesh(new THREE.PlaneGeometry(44, 44), sandMat, 0, 0, -2)
+  const floor = new THREE.Mesh(track(owned, new THREE.PlaneGeometry(50, 50)), floorMat)
   floor.rotation.x = -Math.PI / 2
-  floor.castShadow = false
-  mesh(new THREE.PlaneGeometry(34, 12), wallMat, 0, 6, -12).castShadow = false
-  const left = mesh(new THREE.PlaneGeometry(26, 12), wallMat, -14, 6, -1, Math.PI / 2)
-  const right = mesh(new THREE.PlaneGeometry(26, 12), wallMat, 14, 6, -1, -Math.PI / 2)
-  left.castShadow = right.castShadow = false
+  floor.receiveShadow = true
+  g.add(floor)
 
-  // roof with six skylights; slabs leave rectangular openings so the sun makes real light patches
-  const ROOF_Y = 10
-  const slab = (x0: number, x1: number, z0: number, z1: number) => box(x1 - x0, 0.5, z1 - z0, roofMat, (x0 + x1) / 2, ROOF_Y, (z0 + z1) / 2)
-  const Z0 = -12.5
-  const Z1 = 11
-  for (const [a, b] of [[-14.5, -8.5], [-6.5, -2.5], [-0.5, 3.5], [5.5, 14.5]]) slab(a, b, Z0, Z1)
-  for (const [a, b] of [[-8.5, -6.5], [-2.5, -0.5], [3.5, 5.5]]) {
-    slab(a, b, Z0, -11)
-    slab(a, b, -7, -5)
-    slab(a, b, -1, Z1)
-  }
-  for (const z of [-10, -4, 2, 8]) box(29, 0.35, 0.35, beamMat, 0, ROOF_Y - 0.55, z)
-  for (const z of [-10, -4, 2, 8]) for (const x of [-13.6, 13.6]) box(0.7, ROOF_Y, 0.7, beamMat, x, ROOF_Y / 2, z)
+  // Minimalist sharp octagonal tactical platform under the solo hero
+  const deck = new THREE.Mesh(track(owned, new THREE.CylinderGeometry(1.5, 1.66, 0.06, 8)), deckMat)
+  deck.position.set(0, -0.03, 0)
+  deck.rotation.y = Math.PI / 8
+  deck.receiveShadow = true
+  g.add(deck)
 
-  // training props
-  box(1.8, 1.4, 1.8, woodMat, 7.4, 0.7, -5.2)
-  box(1.4, 1.1, 1.4, woodMat, 8.9, 0.55, -4.2, 0.4)
-  box(1.2, 0.9, 1.2, woodMat, 7.9, 1.85, -5.0, 0.2)
-  for (let i = 0; i < 3; i++) for (let j = 0; j < 2; j++) box(1.1, 0.34, 0.5, bagMat, -7 + i * 1.12, 0.17 + j * 0.34, -6.2, j * 0.05)
-  for (const [x, z] of [[9.6, -1.6], [10.8, -2.2], [-9.5, -3.4]]) mesh(new THREE.CylinderGeometry(0.45, 0.45, 1.1, 10), olive, x, 0.55, z)
-  for (const [x, z] of [[3.5, -9], [6, -9.6], [-3.2, -9.4]]) {
-    box(0.6, 1.0, 0.16, orange, x, 1.2, z)
-    mesh(new THREE.SphereGeometry(0.2, 8, 6), orange, x, 1.95, z)
-    box(0.12, 0.7, 0.12, beamMat, x, 0.35, z)
-  }
-  // painted floor markings + tactical podium ring around the operator
-  for (const [x, z, w, d] of [[0, -2.1, 5.2, 0.1], [0, 2.1, 5.2, 0.1], [-2.6, 0, 0.1, 4.3], [2.6, 0, 0.1, 4.3]]) {
-    const m = new THREE.Mesh(track(owned, new THREE.BoxGeometry(w, 0.02, d)), paint)
-    m.position.set(x, 0.015, z)
-    m.receiveShadow = true
-    g.add(m)
-  }
+  // Razor-sharp crimson hairline ring + outer subtle off-white tactical frame
   const podiumRingMat = track(
     owned,
-    new THREE.MeshBasicMaterial({ color: '#f59e0b', transparent: true, opacity: 0.45, toneMapped: false }),
+    new THREE.MeshBasicMaterial({ color: '#ff4655', transparent: true, opacity: 0.72, toneMapped: false }),
   )
-  const podiumRing = new THREE.Mesh(track(owned, new THREE.RingGeometry(0.95, 1.01, 64)), podiumRingMat)
+  const podiumRing = new THREE.Mesh(track(owned, new THREE.RingGeometry(1.14, 1.17, 64)), podiumRingMat)
   podiumRing.rotation.x = -Math.PI / 2
-  podiumRing.position.y = 0.022
+  podiumRing.position.y = 0.006
   g.add(podiumRing)
 
-  // sunlight: direction travels from upper left-front down toward the back right
-  const dir = new THREE.Vector3(0.45, -0.82, -0.35).normalize()
-  const sun = new THREE.DirectionalLight('#ffe0ae', 3.6)
-  sun.position.copy(dir).multiplyScalar(-38).add(new THREE.Vector3(0, 0, -2))
-  sun.target.position.set(0, 0, -2)
-  sun.castShadow = true
-  sun.shadow.mapSize.set(2048, 2048)
-  Object.assign(sun.shadow.camera, { left: -18, right: 18, top: 18, bottom: -18, near: 1, far: 90 })
-  sun.shadow.bias = -0.0005
-  sun.shadow.normalBias = 0.03
-  g.add(sun, sun.target, new THREE.HemisphereLight('#ffeccb', '#9a7f52', 0.8))
-  const rim = new THREE.SpotLight('#bcd8ff', 28, 0, 0.5, 0.7, 1.4)
-  rim.position.set(3, 4.5, -4)
-  rim.target.position.set(0, 1.2, 0)
-  g.add(rim, rim.target)
+  const outerRing = new THREE.Mesh(track(owned, new THREE.RingGeometry(1.48, 1.495, 8)), lineMat)
+  outerRing.rotation.x = -Math.PI / 2
+  outerRing.rotation.z = Math.PI / 8
+  outerRing.position.y = 0.005
+  g.add(outerRing)
 
-  // volumetric light shafts: oblique prisms swept from each skylight along the sun direction
-  const gradient = document.createElement('canvas')
-  gradient.width = 4
-  gradient.height = 128
-  const gctx = gradient.getContext('2d')
-  if (!gctx) throw new Error('2d canvas unavailable')
-  const gg = gctx.createLinearGradient(0, 0, 0, 128)
-  gg.addColorStop(0, '#ffffff')
-  gg.addColorStop(0.55, '#8a8a8a')
-  gg.addColorStop(1, '#262626')
-  gctx.fillStyle = gg
-  gctx.fillRect(0, 0, 4, 128)
-  const alpha = track(owned, new THREE.CanvasTexture(gradient))
-  const shaftMat = track(owned, new THREE.MeshBasicMaterial({
-    color: '#fff0c8', transparent: true, opacity: 0.2, alphaMap: alpha, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false, toneMapped: false,
-  }))
-  const H = ROOF_Y - 0.25
-  const shear = new THREE.Matrix4().set(1, dir.x / dir.y, 0, 0, 0, 1, 0, 0, 0, dir.z / dir.y, 1, 0, 0, 0, 0, 1)
-  const windows: [number, number][] = [[-7.5, -9], [-1.5, -9], [4.5, -9], [-7.5, -3], [-1.5, -3], [4.5, -3]]
-  for (const [cx, cz] of windows) {
-    for (const k of [1, 0.55]) {
-      const geo = new THREE.BoxGeometry(2 * k, H, 4 * k)
-      geo.translate(0, -H / 2, 0)
-      geo.applyMatrix4(shear)
-      track(owned, geo)
-      const m = new THREE.Mesh(geo, shaftMat)
-      m.position.set(cx, ROOF_Y - 0.25, cz)
-      m.renderOrder = 2
-      g.add(m)
-    }
+  // Subtle dark Tech Outpost architectural framing in background depth
+  const addPillar = (x: number, y: number, z: number, w: number, h: number, d: number, ry = 0) => {
+    const m = new THREE.Mesh(track(owned, new THREE.BoxGeometry(w, h, d)), wallMat)
+    m.position.set(x, y, z)
+    m.rotation.y = ry
+    m.receiveShadow = true
+    g.add(m)
   }
+  addPillar(-5.4, 3.5, -6.5, 1.2, 7.5, 1.6, 0.18)
+  addPillar(5.4, 3.5, -6.5, 1.2, 7.5, 1.6, -0.18)
+  addPillar(0, 6.4, -7.2, 14, 0.65, 1.1)
+  const accentBar = new THREE.Mesh(track(owned, new THREE.BoxGeometry(0.04, 2.2, 0.04)), trimMat)
+  accentBar.position.set(-4.72, 1.5, -5.72)
+  g.add(accentBar)
 
-  // drifting dust motes inside the shafts
-  const N = 220
-  const motes = new Float32Array(N * 3)
-  const seed = new Float32Array(N * 4)
-  for (let i = 0; i < N; i++) {
-    const [cx, cz] = windows[i % windows.length]
-    seed.set([cx + (Math.random() - 0.5) * 1.8, cz + (Math.random() - 0.5) * 3.6, Math.random(), Math.random() * 6.28], i * 4)
-  }
-  const moteGeo = track(owned, new THREE.BufferGeometry())
-  moteGeo.setAttribute('position', new THREE.BufferAttribute(motes, 3))
-  const moteMat = track(owned, new THREE.PointsMaterial({ size: 0.055, color: '#fff3d0', transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }))
-  const points = new THREE.Points(moteGeo, moteMat)
-  points.frustumCulled = false
-  g.add(points)
+  // Crisp studio-sunlit key light + cool coastal rim light + subtle crimson accent bounce
+  const key = new THREE.DirectionalLight('#f4f7ff', 3.4)
+  key.position.set(3.8, 6.2, 4.5)
+  key.castShadow = true
+  key.shadow.mapSize.set(2048, 2048)
+  Object.assign(key.shadow.camera, { left: -4, right: 4, top: 4, bottom: -2, near: 1, far: 25 })
+  key.shadow.bias = -0.0004
+  key.shadow.normalBias = 0.025
+  g.add(key)
 
-  // the operator: real 3D character on the glowing tactical podium (no blocky fallback flash)
+  g.add(new THREE.HemisphereLight('#8ec5fc', '#162230', 0.95))
+
+  const rimCool = new THREE.DirectionalLight('#6ec8ff', 1.8)
+  rimCool.position.set(-4.2, 3.2, -3.5)
+  g.add(rimCool)
+
+  const rimRed = new THREE.PointLight('#ff4655', 4.5, 8, 2)
+  rimRed.position.set(-2.4, 1.1, -1.8)
+  g.add(rimRed)
+
+  // Solo 3D hero showcase slot
   const slot = new THREE.Group()
   g.add(slot)
   let attach = attachSoldier(slot, 'ready')
@@ -585,25 +506,13 @@ export function buildHangar(): ShowScene {
   }
 
   return {
-    group: g, subject: slot, camera: { pos: [0, 1.38, 4.95], target: [0, 1.02, 0], fov: 31 }, env: 'studio', background: '#161b24',
-    fog: { color: '#1b2230', density: 0.022 }, exposure: 0.92, viewShift: 0, baseYaw: 0, sway: 0,
+    group: g, subject: slot, camera: { pos: [0, 1.32, 4.65], target: [0, 1.0, 0], fov: 30 }, env: 'studio', background: '#0f1923',
+    fog: { color: '#0f1923', density: 0.058 }, exposure: 1.02, viewShift: 0.05, baseYaw: 0.12, sway: 0.035,
     setCharacter,
     playEmote,
-    update: (t, dt) => {
-      podiumRingMat.opacity = 0.38 + Math.sin(t * 2.2) * 0.12
+    update: (t) => {
+      podiumRingMat.opacity = 0.65 + Math.sin(t * 2.0) * 0.15
       if (attach.active) attach.update(t)
-      shaftMat.opacity = 0.2 + Math.sin(t * 0.7) * 0.025
-      for (let i = 0; i < N; i++) {
-        const o = i * 4
-        seed[o + 2] = (seed[o + 2] + dt * (0.015 + (i % 5) * 0.004)) % 1
-        const f = seed[o + 2]
-        const y = (ROOF_Y - 0.4) * (1 - f)
-        const below = y - H // negative: distance under the skylight
-        motes[i * 3] = seed[o] + (dir.x / dir.y) * below + Math.sin(t * 0.4 + seed[o + 3]) * 0.12
-        motes[i * 3 + 1] = y
-        motes[i * 3 + 2] = seed[o + 1] + (dir.z / dir.y) * below + Math.cos(t * 0.35 + seed[o + 3]) * 0.12
-      }
-      moteGeo.attributes.position.needsUpdate = true
     },
     dispose: () => {
       attach.dispose()

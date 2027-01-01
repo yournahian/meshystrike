@@ -9,7 +9,19 @@ export interface AABB {
   maxZ: number
 }
 
-export const STEP_HEIGHT = 0.35
+export interface JumpPad {
+  pos: THREE.Vector3
+  radius: number
+  launchY: number
+}
+
+export const STEP_HEIGHT = 0.55
+
+const downRay = new THREE.Raycaster()
+const downDir = new THREE.Vector3(0, -1, 0)
+const rayOrigin = new THREE.Vector3()
+const worldRay = new THREE.Raycaster()
+const tmpNormalMat = new THREE.Matrix3()
 
 export function aabbFromCenter(cx: number, cz: number, w: number, d: number, h: number, y0 = 0): AABB {
   return { minX: cx - w / 2, maxX: cx + w / 2, minY: y0, maxY: y0 + h, minZ: cz - d / 2, maxZ: cz + d / 2 }
@@ -76,13 +88,14 @@ export function raySphere(
   return tca - Math.sqrt(r * r - d2)
 }
 
-/** Nearest world hit along a ray. */
+/** Nearest world hit along a ray (checks AABBs and optional solid map meshes). */
 export function raycastWorld(
   colliders: AABB[],
   origin: THREE.Vector3,
   dir: THREE.Vector3,
   maxT: number,
   normal: THREE.Vector3,
+  hitMeshes?: THREE.Object3D[],
 ): number {
   let best = maxT
   const n = new THREE.Vector3()
@@ -91,6 +104,21 @@ export function raycastWorld(
     if (t !== null && t < best) {
       best = t
       normal.copy(n)
+    }
+  }
+  if (hitMeshes && hitMeshes.length > 0) {
+    worldRay.set(origin, dir)
+    worldRay.near = 0.05
+    worldRay.far = best
+    const hits = worldRay.intersectObjects(hitMeshes, false)
+    if (hits.length > 0 && hits[0].distance < best) {
+      best = hits[0].distance
+      if (hits[0].face) {
+        tmpNormalMat.getNormalMatrix(hits[0].object.matrixWorld)
+        normal.copy(hits[0].face.normal).applyMatrix3(tmpNormalMat).normalize()
+      } else {
+        normal.copy(dir).negate()
+      }
     }
   }
   if (dir.y < -1e-6) {
@@ -103,42 +131,72 @@ export function raycastWorld(
   return best
 }
 
-/** Push a vertical circle out of every box it overlaps, unless it can step over it. */
+/** Push a vertical circle out of every box it overlaps (3 passes to prevent L-corner tunneling). */
 export function resolveCircle(pos: THREE.Vector3, radius: number, feetY: number, colliders: AABB[]) {
-  for (const b of colliders) {
-    if (feetY >= b.maxY - STEP_HEIGHT) continue
-    if (feetY + 1.7 <= b.minY) continue
-    const cx = Math.max(b.minX, Math.min(pos.x, b.maxX))
-    const cz = Math.max(b.minZ, Math.min(pos.z, b.maxZ))
-    const dx = pos.x - cx
-    const dz = pos.z - cz
-    const d2 = dx * dx + dz * dz
-    if (d2 >= radius * radius) continue
-    if (d2 > 1e-8) {
-      const d = Math.sqrt(d2)
-      pos.x = cx + (dx / d) * radius
-      pos.z = cz + (dz / d) * radius
-    } else {
-      const left = pos.x - b.minX
-      const right = b.maxX - pos.x
-      const up = pos.z - b.minZ
-      const down = b.maxZ - pos.z
-      const m = Math.min(left, right, up, down)
-      if (m === left) pos.x = b.minX - radius
-      else if (m === right) pos.x = b.maxX + radius
-      else if (m === up) pos.z = b.minZ - radius
-      else pos.z = b.maxZ + radius
+  for (let pass = 0; pass < 3; pass++) {
+    let pushed = false
+    for (const b of colliders) {
+      if (feetY >= b.maxY - STEP_HEIGHT) continue
+      if (feetY + 1.7 <= b.minY) continue
+      const cx = Math.max(b.minX, Math.min(pos.x, b.maxX))
+      const cz = Math.max(b.minZ, Math.min(pos.z, b.maxZ))
+      const dx = pos.x - cx
+      const dz = pos.z - cz
+      const d2 = dx * dx + dz * dz
+      if (d2 >= radius * radius) continue
+      pushed = true
+      if (d2 > 1e-8) {
+        const d = Math.sqrt(d2)
+        pos.x = cx + (dx / d) * radius
+        pos.z = cz + (dz / d) * radius
+      } else {
+        const left = pos.x - b.minX
+        const right = b.maxX - pos.x
+        const up = pos.z - b.minZ
+        const down = b.maxZ - pos.z
+        const m = Math.min(left, right, up, down)
+        if (m === left) pos.x = b.minX - radius
+        else if (m === right) pos.x = b.maxX + radius
+        else if (m === up) pos.z = b.minZ - radius
+        else pos.z = b.maxZ + radius
+      }
     }
+    if (!pushed) break
   }
 }
 
-/** Height of the highest surface under a circle that the feet can stand on. */
-export function groundHeight(x: number, z: number, radius: number, feetY: number, colliders: AABB[]): number {
+/** Height of the highest surface under a circle that the feet can stand on (supports multi-level floors, stairs & ramps). */
+export function groundHeight(
+  x: number,
+  z: number,
+  radius: number,
+  feetY: number,
+  colliders: AABB[],
+  walkableMeshes?: THREE.Object3D[],
+): number {
   let g = 0
   for (const b of colliders) {
     if (b.maxY > feetY + STEP_HEIGHT) continue
     if (x + radius < b.minX || x - radius > b.maxX || z + radius < b.minZ || z - radius > b.maxZ) continue
     if (b.maxY > g) g = b.maxY
+  }
+  if (walkableMeshes && walkableMeshes.length > 0) {
+    const startY = feetY + STEP_HEIGHT + 0.15
+    rayOrigin.set(x, startY, z)
+    downRay.set(rayOrigin, downDir)
+    downRay.near = 0
+    downRay.far = startY + 6
+    const hits = downRay.intersectObjects(walkableMeshes, false)
+    for (const h of hits) {
+      if (h.point.y > feetY + STEP_HEIGHT + 0.12) continue
+      if (h.face) {
+        tmpNormalMat.getNormalMatrix(h.object.matrixWorld)
+        const ny = h.face.normal.clone().applyMatrix3(tmpNormalMat).normalize().y
+        if (ny < 0.45) continue
+      }
+      if (h.point.y > g) g = h.point.y
+      break
+    }
   }
   return g
 }

@@ -173,6 +173,7 @@ export class Effects {
   private botFlashSprites: THREE.Sprite[] = []
   private botFlashT: number[] = []
   private dotTex = radialTexture('rgba(0,0,0,0.85)', 'rgba(0,0,0,0)')
+  private dmgNumbers: { sprite: THREE.Sprite; tex: THREE.CanvasTexture; mat: THREE.SpriteMaterial; life: number; max: number }[] = []
 
   constructor(private scene: THREE.Scene) {
     this.vox = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: '#ffffff', fog: true }), MAX_VOX)
@@ -282,13 +283,48 @@ export class Effects {
     }
   }
 
+  /** Crisp floating damage number rising from an enemy hit point (white body / #FF4655 headshot or crit). */
+  damageNumber(pos: THREE.Vector3, amount: number, crit = false) {
+    const c = document.createElement('canvas')
+    c.width = 128
+    c.height = 64
+    const ctx = c.getContext('2d')
+    if (ctx) {
+      ctx.font = `800 ${crit ? 42 : 34}px "Barlow Condensed", "Rajdhani", sans-serif`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      const text = `${Math.max(1, Math.round(amount))}${crit ? '!' : ''}`
+      ctx.lineWidth = 5
+      ctx.strokeStyle = 'rgba(15, 25, 35, 0.92)'
+      ctx.strokeText(text, 64, 34)
+      ctx.fillStyle = crit ? '#FF4655' : '#ECE8E1'
+      ctx.fillText(text, 64, 34)
+    }
+    const tex = new THREE.CanvasTexture(c)
+    tex.colorSpace = THREE.SRGBColorSpace
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false })
+    const sprite = new THREE.Sprite(mat)
+    sprite.position.set(
+      pos.x + (Math.random() - 0.5) * 0.28,
+      pos.y + 0.22,
+      pos.z + (Math.random() - 0.5) * 0.28,
+    )
+    const sc = crit ? 0.78 : 0.62
+    sprite.scale.set(sc, sc * 0.5, 1)
+    sprite.renderOrder = 1000
+    this.scene.add(sprite)
+    this.dmgNumbers.push({ sprite, tex, mat, life: 0.68, max: 0.68 })
+  }
+
   /** Expanding crystalline sound rings and vibration lines travelling along the shot direction. */
-  soundWave(pos: THREE.Vector3, dir: THREE.Vector3, size = 1) {
+  soundWave(pos: THREE.Vector3, dir: THREE.Vector3, size = 1, color = '#bfe0ff') {
     for (let n = 0; n < 2; n++) {
       const w = this.waves[this.waveCursor]
       this.waveCursor = (this.waveCursor + 1) % MAX_WAVES
       w.group.position.copy(pos).addScaledVector(dir, 0.05 + n * 0.08)
       w.group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir)
+      ;(w.ring.material as THREE.MeshBasicMaterial).color.set(color)
+      ;(w.lines.material as THREE.LineBasicMaterial).color.set(color)
       w.life = w.max = 0.34 + n * 0.1
       w.delay = n * 0.05
       w.size = size * (n === 0 ? 1 : 1.35)
@@ -351,13 +387,14 @@ export class Effects {
     d.scale.set(size * (0.7 + Math.random() * 0.8), size * (0.7 + Math.random() * 0.8), 1)
   }
 
-  /** Bullet impact: angular cyan-white sparks, voxel debris, and a short light flash. */
-  impact(pos: THREE.Vector3, normal: THREE.Vector3, debris: string[] = ['#c9c2b2', '#a79f8e', '#8d8677']) {
-    this.burst(pos, normal, '#8ff8ff', 8, 4.5)
+  /** Bullet impact: angular elemental sparks, voxel debris, and a short light flash. */
+  impact(pos: THREE.Vector3, normal: THREE.Vector3, debris: string[] = ['#c9c2b2', '#a79f8e', '#8d8677'], color = '#8ff8ff') {
+    this.burst(pos, normal, color, 10, 4.8)
     this.voxels(pos, normal, debris, 7, { speed: [1.5, 4.5], size: [0.04, 0.1], life: [0.35, 0.7], gravity: 1.6, coneDeg: 55 })
+    this.impactLight.color.set(color)
     this.impactLight.position.copy(pos).addScaledVector(normal, 0.2)
-    this.impactLight.intensity = 9
-    this.impactT = 0.07
+    this.impactLight.intensity = 11
+    this.impactT = 0.09
   }
 
   /** Soft billboard puff used for gun smoke, dust and ambient haze. */
@@ -420,15 +457,17 @@ export class Effects {
   }
 
   /** @param showSprite false while aiming down sights, so the flash never covers the target */
-  muzzleFlash(scale = 1, showSprite = true) {
+  muzzleFlash(scale = 1, showSprite = true, color = '#ffcf8a') {
     this.flash.visible = showSprite
     this.flash.scale.setScalar(scale * (0.8 + Math.random() * 0.5))
     this.flash.rotation.z = Math.random() * Math.PI
-    this.flashLight.intensity = (showSprite ? 14 : 3) * scale
-    this.flashTime = 0.055
+    this.flashLight.color.set(color)
+    this.flashMats.forEach((m) => m.color.set(color))
+    this.flashLight.intensity = (showSprite ? 16 : 4) * scale
+    this.flashTime = 0.06
   }
 
-  tracer(from: THREE.Vector3, to: THREE.Vector3, color = '#3df2ff') {
+  tracer(from: THREE.Vector3, to: THREE.Vector3, color = '#3df2ff', thickness = 1) {
     const len = from.distanceTo(to)
     if (len < 0.5) return
     const mat = this.tracerMat.clone()
@@ -436,9 +475,9 @@ export class Effects {
     const mesh = new THREE.Mesh(this.tracerGeo, mat)
     mesh.position.copy(from).lerp(to, 0.5)
     mesh.lookAt(to)
-    mesh.scale.z = len
+    mesh.scale.set(thickness, thickness, len)
     this.scene.add(mesh)
-    this.tracers.push({ mesh, life: 0.07 })
+    this.tracers.push({ mesh, life: 0.09 })
   }
 
   burst(pos: THREE.Vector3, normal: THREE.Vector3, color: THREE.ColorRepresentation, count: number, speed = 4) {
@@ -618,6 +657,19 @@ export class Effects {
         this.flashLight.intensity = 0
       }
     }
+
+    for (let i = this.dmgNumbers.length - 1; i >= 0; i--) {
+      const d = this.dmgNumbers[i]
+      d.life -= dt
+      d.sprite.position.y += dt * 1.15
+      d.mat.opacity = Math.max(0, Math.min(1, (d.life / d.max) * 1.5))
+      if (d.life <= 0) {
+        this.scene.remove(d.sprite)
+        d.tex.dispose()
+        d.mat.dispose()
+        this.dmgNumbers.splice(i, 1)
+      }
+    }
   }
 
   dispose() {
@@ -664,5 +716,11 @@ export class Effects {
       this.scene.remove(sp)
       sp.material.dispose()
     })
+    this.dmgNumbers.forEach((d) => {
+      this.scene.remove(d.sprite)
+      d.tex.dispose()
+      d.mat.dispose()
+    })
+    this.dmgNumbers = []
   }
 }

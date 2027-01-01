@@ -1,8 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Check, Copy, Crown, LogOut } from 'lucide-react'
 import type { PvpSnapshot } from '@/game/types'
-import { formatUsdc } from '@/onchain-money'
-import { WagerResultPanel } from './WagerDialog'
 
 function mmss(sec: number) {
   return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`
@@ -70,7 +68,7 @@ export function PvpHud({ snap, onLeave }: { snap: PvpSnapshot; onLeave: () => vo
       <div className="absolute left-1/2 top-4 -translate-x-1/2">
         <div className="glass flex items-center gap-5 rounded-2xl px-5 py-2.5">
           <div className="text-center">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--subtle)]">{snap.global ? 'Global' : snap.wager ? 'Staked' : 'Room'}</p>
+            <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--subtle)]">{snap.global ? 'Global' : 'Room'}</p>
             {snap.global ? (
               <p className="display text-lg font-semibold">Open</p>
             ) : (
@@ -80,12 +78,6 @@ export function PvpHud({ snap, onLeave }: { snap: PvpSnapshot; onLeave: () => vo
               </button>
             )}
           </div>
-          {snap.wager && (
-            <div className="text-center">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--subtle)]">Pot</p>
-              <p className="display text-lg font-semibold tabular-nums text-[var(--accent)]">${formatUsdc(BigInt(snap.wager.stake) * BigInt(snap.wager.maxPlayers))}</p>
-            </div>
-          )}
           <div className="text-center">
             <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--subtle)]">Time</p>
             <p className={`display text-2xl font-semibold tabular-nums ${snap.secondsLeft < 30 ? 'text-[var(--danger)]' : ''}`}>{mmss(snap.secondsLeft)}</p>
@@ -103,24 +95,6 @@ export function PvpHud({ snap, onLeave }: { snap: PvpSnapshot; onLeave: () => vo
           <p className="mt-2 text-[10px] uppercase tracking-[0.1em] text-[var(--subtle)]">Hold Tab for full board</p>
         </div>
       </div>
-
-      {snap.wager && !snap.wager.started && (
-        <div className="absolute inset-0 flex items-center justify-center bg-[#0d1b2f]/60 p-4">
-          <div className="glass pointer-events-auto w-full max-w-xs rounded-3xl p-6 text-center shadow-2xl">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--subtle)]">Staked room</p>
-            <p className="display mt-1 text-2xl font-semibold">Waiting for stakes</p>
-            <p className="display mt-3 text-5xl font-semibold tabular-nums text-[var(--accent)]">
-              {snap.wager.funded}/{snap.wager.maxPlayers}
-            </p>
-            <p className="mt-2 text-sm text-[var(--muted)]">
-              Share room code <span className="mono font-semibold tracking-widest text-[var(--ink)]">{snap.code}</span>. The match starts when everyone has staked {formatUsdc(BigInt(snap.wager.stake))} USDC.
-            </p>
-            <button type="button" onClick={onLeave} className="btn-ghost mt-4 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl text-sm">
-              <LogOut size={16} /> Leave room
-            </button>
-          </div>
-        </div>
-      )}
 
       {board && !snap.ended && (
         <div className="absolute inset-0 flex items-center justify-center bg-[#0d1b2f]/50 p-4">
@@ -151,11 +125,7 @@ export function PvpHud({ snap, onLeave }: { snap: PvpSnapshot; onLeave: () => vo
             <div className="mt-4 rounded-2xl bg-white/5 p-4">
               <Board snap={snap} />
             </div>
-            {snap.wager ? (
-              <WagerResultPanel wager={snap.wager} winnerIsMe={snap.winnerIsMe} />
-            ) : (
-              <p className="mt-4 text-sm text-[var(--muted)]">Next match in <span className="mono tabular-nums">{snap.nextIn}</span>s. Click the screen to jump back in.</p>
-            )}
+            <p className="mt-4 text-sm text-[var(--muted)]">Next match in <span className="mono tabular-nums">{snap.nextIn}</span>s. Click the screen to jump back in.</p>
             <button type="button" onClick={onLeave} className="btn-ghost mt-4 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl text-sm">
               <LogOut size={16} /> Leave match
             </button>

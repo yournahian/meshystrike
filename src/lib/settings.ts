@@ -1,47 +1,130 @@
 import { useSyncExternalStore } from 'react'
+import type { Quality } from '@/game/renderSetup'
 
 export type CrosshairColor = '#39ff88' | '#38bdf8' | '#f59e0b' | '#ffffff'
+export type GraphicsPreset = 'low' | 'medium' | 'high'
+export type FpsCap = 60 | 120 | 0
 
 export interface Settings {
   /** CS2-style multiplier on hip-fire look speed (1.0 = standard m_yaw 0.022°). */
   mouse: number
   /** CS2 zoom_sensitivity_ratio applied while aiming down sights. */
   zoom: number
-  /** Field of view in degrees (75-110, default 90). */
+  /** Field of view in degrees (75-110, default 95). */
   fov: number
-  /** Music volume from 0 (off) to 1. */
+  /** Master volume from 0 (off) to 1. */
   music: number
+  /** Background music bus volume (default 0.35 = 35%). */
+  musicVolume: number
+  /** Sound effects & UI bus volume (default 0.85 = 85%). */
+  sfxVolume: number
+  /** Announcer voice bus volume (default 0.95 = 95%). */
+  voiceVolume: number
   /** Crosshair color preset. */
   crosshairColor: CrosshairColor
+  /** Graphics preset: low / medium / high. */
+  graphicsQuality: GraphicsPreset
+  /** FPS cap: 60, 120, or 0 (UNLIMITED). */
+  fpsCap: FpsCap
+  /** Show FPS & Ping overlay in HUD. */
+  showFpsPing: boolean
 }
 
 /** Radians of turn per pixel of mouse travel at a mouse sensitivity of 1.0 (matches CS2 m_yaw 0.022°). */
 export const RADIANS_PER_PIXEL = 0.0022
 
-const KEY = 'arc-strike-settings'
-const DEFAULTS: Settings = { mouse: 1, zoom: 1, fov: 90, music: 0.5, crosshairColor: '#39ff88' }
+const KEY = 'meshy-strike-settings'
+const CALLSIGN_KEY = 'meshy-strike-callsign'
+const WEAPON_KEY = 'meshy-strike-weapon'
+
+export const DEFAULT_SETTINGS: Settings = {
+  mouse: 1.25,
+  zoom: 1,
+  fov: 90,
+  music: 0.85,
+  musicVolume: 0.35,
+  sfxVolume: 0.85,
+  voiceVolume: 0.95,
+  crosshairColor: '#39ff88',
+  graphicsQuality: 'high',
+  fpsCap: 120,
+  showFpsPing: true,
+}
+
 const VALID_COLORS = new Set<string>(['#39ff88', '#38bdf8', '#f59e0b', '#ffffff'])
+const VALID_GFX = new Set<string>(['low', 'medium', 'high'])
+const VALID_FPS = new Set<number>([60, 120, 0])
+
+export function toEngineQuality(preset: GraphicsPreset): Quality {
+  return preset === 'high' ? 'high' : 'balanced'
+}
+
+export function loadCallsign(): string {
+  try {
+    return window.localStorage.getItem(CALLSIGN_KEY)?.trim() || ''
+  } catch {
+    return ''
+  }
+}
+
+export function saveCallsign(name: string) {
+  try {
+    window.localStorage.setItem(CALLSIGN_KEY, name.trim().toUpperCase() || 'GUEST')
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadSavedWeapon(): string {
+  try {
+    return window.localStorage.getItem(WEAPON_KEY) || 'frostbite'
+  } catch {
+    return 'frostbite'
+  }
+}
+
+export function saveWeapon(id: string) {
+  try {
+    window.localStorage.setItem(WEAPON_KEY, id)
+  } catch {
+    // ignore
+  }
+}
 
 function load(): Settings {
   try {
     const raw = window.localStorage.getItem(KEY)
-    if (!raw) return DEFAULTS
+    if (!raw) return DEFAULT_SETTINGS
     const p = JSON.parse(raw) as Partial<Settings>
     const clamp = (v: unknown, lo: number, hi: number, d: number) =>
       typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d
     const color =
       typeof p.crosshairColor === 'string' && VALID_COLORS.has(p.crosshairColor)
         ? (p.crosshairColor as CrosshairColor)
-        : DEFAULTS.crosshairColor
+        : DEFAULT_SETTINGS.crosshairColor
+    const gfx =
+      typeof p.graphicsQuality === 'string' && VALID_GFX.has(p.graphicsQuality)
+        ? (p.graphicsQuality as GraphicsPreset)
+        : DEFAULT_SETTINGS.graphicsQuality
+    const fpsCap =
+      typeof p.fpsCap === 'number' && VALID_FPS.has(p.fpsCap)
+        ? (p.fpsCap as FpsCap)
+        : DEFAULT_SETTINGS.fpsCap
     return {
-      mouse: clamp(p.mouse, 0.1, 4, 1),
-      zoom: clamp(p.zoom, 0.2, 2, 1),
-      fov: clamp(p.fov, 75, 110, 90),
-      music: clamp(p.music, 0, 1, 0.5),
+      mouse: clamp(p.mouse, 0.1, 4, DEFAULT_SETTINGS.mouse),
+      zoom: clamp(p.zoom, 0.2, 2, DEFAULT_SETTINGS.zoom),
+      fov: clamp(p.fov, 75, 110, DEFAULT_SETTINGS.fov),
+      music: clamp(p.music, 0, 1, DEFAULT_SETTINGS.music),
+      musicVolume: clamp(p.musicVolume, 0, 1, DEFAULT_SETTINGS.musicVolume),
+      sfxVolume: clamp(p.sfxVolume, 0, 1, DEFAULT_SETTINGS.sfxVolume),
+      voiceVolume: clamp(p.voiceVolume, 0, 1, DEFAULT_SETTINGS.voiceVolume),
       crosshairColor: color,
+      graphicsQuality: gfx,
+      fpsCap,
+      showFpsPing: typeof p.showFpsPing === 'boolean' ? p.showFpsPing : DEFAULT_SETTINGS.showFpsPing,
     }
   } catch {
-    return DEFAULTS
+    return DEFAULT_SETTINGS
   }
 }
 
@@ -59,7 +142,7 @@ export function updateSettings(patch: Partial<Settings>) {
 }
 
 export function resetSettings() {
-  updateSettings(DEFAULTS)
+  updateSettings(DEFAULT_SETTINGS)
 }
 
 export function useSettings(): Settings {

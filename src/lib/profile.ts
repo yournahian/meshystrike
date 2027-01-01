@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { computeScore } from '@/game/scoring'
 import type { MatchReport } from '@/game/types'
 
-/** Stats saved in this browser for a wallet. The wallet address is the player's username. */
+/** Stats saved in this browser per player account. */
 export interface ProfileStats {
   botMatches: number
   botVictories: number
@@ -15,10 +15,7 @@ export interface ProfileStats {
 }
 
 const EMPTY: ProfileStats = { botMatches: 0, botVictories: 0, kills: 0, headshots: 0, bestScore: 0, onlineMatches: 0, onlineWins: 0, onlineKills: 0 }
-const KEY = 'arc-strike-profiles'
-
-/** Shortened wallet address, used as the in-game username everywhere. */
-export const usernameFor = (address: string) => `${address.slice(0, 6)}...${address.slice(-4)}`
+const KEY = 'meshy-strike-profiles'
 
 function load(): Record<string, ProfileStats> {
   try {
@@ -32,8 +29,8 @@ function load(): Record<string, ProfileStats> {
 let store = load()
 const listeners = new Set<() => void>()
 
-function update(address: string, patch: (p: ProfileStats) => ProfileStats) {
-  const key = address.toLowerCase()
+function update(accountId: string, patch: (p: ProfileStats) => ProfileStats) {
+  const key = accountId.toLowerCase()
   store = { ...store, [key]: patch({ ...EMPTY, ...store[key] }) }
   try {
     window.localStorage.setItem(KEY, JSON.stringify(store))
@@ -43,13 +40,13 @@ function update(address: string, patch: (p: ProfileStats) => ProfileStats) {
   listeners.forEach((l) => l())
 }
 
-export function recordBotMatch(address: string | undefined, report: MatchReport) {
-  if (!address) return
+export function recordBotMatch(accountId: string | undefined, report: MatchReport) {
+  if (!accountId) return
   const kills = report.rounds.reduce((n, r) => n + r.kills.length, 0)
   const heads = report.rounds.reduce((n, r) => n + r.kills.filter((k) => k.hs).length, 0)
   const won = report.rounds.filter((r) => r.won).length
   const score = computeScore(report)
-  update(address, (p) => ({
+  update(accountId, (p) => ({
     ...p,
     botMatches: p.botMatches + 1,
     botVictories: p.botVictories + (won >= 3 ? 1 : 0),
@@ -59,9 +56,9 @@ export function recordBotMatch(address: string | undefined, report: MatchReport)
   }))
 }
 
-export function recordOnlineMatch(address: string | undefined, kills: number, won: boolean) {
-  if (!address) return
-  update(address, (p) => ({
+export function recordOnlineMatch(accountId: string | undefined, kills: number, won: boolean) {
+  if (!accountId) return
+  update(accountId, (p) => ({
     ...p,
     onlineMatches: p.onlineMatches + 1,
     onlineWins: p.onlineWins + (won ? 1 : 0),
@@ -70,13 +67,12 @@ export function recordOnlineMatch(address: string | undefined, kills: number, wo
   }))
 }
 
-/** Stats for a connected wallet, or null when no wallet is connected. */
-export function useProfile(address: string | undefined): ProfileStats | null {
+export function useProfile(accountId: string | undefined): ProfileStats | null {
   return useSyncExternalStore(
     (cb) => {
       listeners.add(cb)
       return () => listeners.delete(cb)
     },
-    () => (address ? store[address.toLowerCase()] ?? EMPTY : null),
+    () => (accountId ? store[accountId.toLowerCase()] ?? EMPTY : null),
   )
 }

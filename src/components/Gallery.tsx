@@ -13,7 +13,7 @@ export function Gallery({ onClose, characterModelPath }: { onClose: () => void; 
   const host = useRef<HTMLDivElement>(null)
   const show = useRef<Showcase | null>(null)
   const [mode, setMode] = useState<ShowMode>('armory')
-  const [weaponId, setWeaponId] = useState<ArmoryWeaponId>('ar47')
+  const [weaponId, setWeaponId] = useState<ArmoryWeaponId>('voidcore')
   const first = useRef(mode)
 
   useEffect(() => {

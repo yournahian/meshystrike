@@ -1,8 +1,7 @@
 import type { ClientMsg, ServerMsg } from '@/game/mpShared'
 
-/** A server refusal. `needAuth` means the room is staked and the player must sign in with a wallet. */
 export class NetError extends Error {
-  constructor(message: string, readonly needAuth = false) {
+  constructor(message: string) {
     super(message)
   }
 }
@@ -24,7 +23,6 @@ export class NetClient {
   private manualClose = false
   onClose: (reason: string) => void = () => undefined
 
-  /** Messages that arrive before a handler is attached are kept and replayed. */
   setHandler(cb: (m: ServerMsg) => void) {
     this.handler = cb
     for (const m of this.buffer.splice(0)) cb(m)
@@ -63,7 +61,7 @@ export class NetClient {
           } else if (m.t === 'error') {
             this.manualClose = true
             ws.close()
-            reject(new NetError(m.message, m.needAuth === true))
+            reject(new NetError(m.message))
           }
           return
         }

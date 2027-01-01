@@ -3,6 +3,7 @@ import { disposeCharacterAssets } from './characters'
 import { createBotVisual, type BotVisual } from './botVisual'
 import { lineOfSight, raySphere, rayAABB, resolveCircle, type AABB } from './collision'
 import type { NavGrid } from './nav'
+import { createAllyTag, createEnemyHealthBar } from './teamIndicators'
 
 /** Shared team knowledge: whoever spots the player tells everyone else. */
 export interface Squad {
@@ -58,8 +59,16 @@ const wrap = (a: number) => {
 export class Bot {
   readonly group = new THREE.Group()
   readonly pos = this.group.position
+  readonly team: 'red' | 'blue'
+  readonly callsign: string
   private visual: BotVisual
   private muzzle: THREE.Object3D
+  private allyTag: { sprite: THREE.Sprite; dispose: () => void } | null = null
+  private healthBar: { sprite: THREE.Sprite; setRatio: (ratio: number) => void; dispose: () => void } | null = null
+  lastDamagedAt = -99
+  lastFiredAt = -99
+  visibleToPlayer = false
+  private losCheckT = Math.random() * 0.1
 
   hp: number
   private maxHp: number
@@ -115,16 +124,32 @@ export class Bot {
   private eye = new THREE.Vector3()
   private tmp = new THREE.Vector3()
 
-  constructor(scene: THREE.Scene, spawn: THREE.Vector3, readonly round: number, index = 0) {
+  constructor(
+    scene: THREE.Scene,
+    spawn: THREE.Vector3,
+    readonly round: number,
+    index = 0,
+    team: 'red' | 'blue' = 'red',
+    callsign?: string,
+  ) {
+    this.team = team
+    this.callsign = callsign ?? (team === 'blue' ? `BLUE-${index + 1}` : `RED-${index + 1}`)
     this.pos.copy(spawn)
     this.lastCheck.copy(spawn)
     this.reaction = Math.max(0.18, 0.55 - round * 0.07)
     this.maxHp = this.hp = 100 + round * 6
     this.role = (['rusher', 'flanker', 'anchor'] as const)[index % 3]
     this.holdT = this.role === 'anchor' ? 8 + Math.random() * 6 : 1.5 + Math.random() * 3
-    this.visual = createBotVisual(index)
+    this.visual = createBotVisual(index, team)
     this.muzzle = this.visual.muzzle
     this.group.add(this.visual.root)
+    if (team === 'blue') {
+      this.allyTag = createAllyTag(this.callsign)
+      this.group.add(this.allyTag.sprite)
+    } else {
+      this.healthBar = createEnemyHealthBar()
+      this.group.add(this.healthBar.sprite)
+    }
     scene.add(this.group)
   }
 
@@ -160,12 +185,46 @@ export class Bot {
     if (!this.alive) return false
     this.hp -= amount
     this.hurt = true
+    this.lastDamagedAt = this.t
+    this.healthBar?.setRatio(this.hp / this.maxHp)
     if (this.hp <= 0) {
       this.state = 'dead'
+      if (this.healthBar) this.healthBar.sprite.visible = false
+      if (this.allyTag) this.allyTag.sprite.visible = false
       this.visual.die(dir ?? null, this.yaw)
       return true
     }
     return false
+  }
+
+  markFired() {
+    this.lastFiredAt = this.t
+  }
+
+  recentlyFired(): boolean {
+    return this.alive && this.t - this.lastFiredAt < 3.0
+  }
+
+  /** Updates floating enemy health bar visibility (LOS or recently damaged, never through walls). */
+  updateTeamIndicators(dt: number, playerEye: THREE.Vector3, colliders: AABB[]) {
+    if (this.allyTag) {
+      this.allyTag.sprite.visible = this.alive
+      return
+    }
+    if (!this.healthBar) return
+    if (!this.alive) {
+      this.visibleToPlayer = false
+      this.healthBar.sprite.visible = false
+      return
+    }
+    this.losCheckT -= dt
+    if (this.losCheckT <= 0) {
+      this.losCheckT = 0.08
+      const dist = playerEye.distanceTo(this.eyePos())
+      this.visibleToPlayer = dist < 68 && lineOfSight(colliders, playerEye, this.eyePos())
+    }
+    const recentlyDamaged = this.t - this.lastDamagedAt < 3.5
+    this.healthBar.sprite.visible = this.visibleToPlayer && (this.visibleToPlayer || recentlyDamaged)
   }
 
   /** A gunshot or footstep reached this bot; it reacts on its next update. */
@@ -191,6 +250,22 @@ export class Bot {
     toPlayer.y = 0
     const dist = toPlayer.length()
     const aimYaw = Math.atan2(toPlayer.x, toPlayer.z)
+
+    if (this.team === 'blue') {
+      // Friendly Blue squadmates patrol the arena and hold mid without attacking the player
+      if (this.state === 'hold') {
+        this.holdT -= dt
+        this.lookYaw += Math.sin(this.t * 0.7) * 0.4 * dt
+        if (this.holdT <= 0) this.state = 'patrol'
+      } else {
+        this.patrol(dt, ctx)
+      }
+      this.unstick(dt, ctx)
+      this.yaw += wrap(this.lookYaw - this.yaw) * Math.min(1, dt * 9)
+      this.group.rotation.y = this.yaw
+      this.applyPosture(dt, this.lookYaw)
+      return
+    }
 
     this.perceive(dt, ctx, dist, aimYaw)
     this.listen(dt, ctx, dist)
@@ -648,6 +723,8 @@ export class Bot {
 
   dispose(scene: THREE.Scene) {
     scene.remove(this.group)
+    this.allyTag?.dispose()
+    this.healthBar?.dispose()
     this.visual.dispose()
   }
 }

@@ -4,7 +4,7 @@ import type { GameAudio } from './audio'
 import type { Effects } from './effects'
 import { MP, type PlayerState, type ScoreRow, type ServerMsg } from './mpShared'
 import { RemotePlayers } from './remotes'
-import type { PvpSnapshot, PvpWagerSnapshot, WeaponId } from './types'
+import type { PvpSnapshot, WeaponId } from './types'
 
 /** What the engine does in response to server events about the local player. */
 export interface PvpBridge {
@@ -34,7 +34,6 @@ export class PvpController {
   private respawnAt = 0
   private dead = false
   private sendT = 0
-  private wager: PvpWagerSnapshot | null = null
 
   constructor(
     private net: NetClient,
@@ -50,10 +49,6 @@ export class PvpController {
     this.global = welcome.global
     this.scores = welcome.scores
     this.endsAt = welcome.endsAt
-    if (welcome.wager) {
-      const w = welcome.wager
-      this.wager = { roomId: w.roomId, stake: w.stake, maxPlayers: w.maxPlayers, funded: w.funded, started: w.started, result: null }
-    }
     this.remotes = new RemotePlayers(scene, fx, audio)
     for (const p of welcome.players) this.remotes.add(p.id, p.name, p.s, p.alive)
     net.setHandler((m) => this.onMessage(m))
@@ -121,15 +116,6 @@ export class PvpController {
         this.nextAt = m.nextAt
         this.bridge.matchEnded()
         break
-      case 'wagerStatus':
-        if (this.wager) {
-          this.wager = { ...this.wager, funded: m.funded, maxPlayers: m.maxPlayers, started: m.started }
-          if (m.started) this.endsAt = m.endsAt
-        }
-        break
-      case 'wagerResult':
-        if (this.wager) this.wager = { ...this.wager, result: { winner: m.winner, draw: m.draw, signature: m.signature } }
-        break
       case 'matchStart':
         this.ended = false
         this.scores = m.scores
@@ -162,7 +148,6 @@ export class PvpController {
   snapshot(): PvpSnapshot {
     const now = Date.now()
     return {
-      wager: this.wager,
       code: this.code,
       global: this.global,
       myId: this.myId,

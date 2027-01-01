@@ -1,30 +1,45 @@
 import * as THREE from 'three'
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js'
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js'
+import { WEAPONS, WEAPON_ORDER, type WeaponId } from './types'
 
-export type ArmoryWeaponId = 'ar47' | 'mpz9' | 'longarc'
+export type ArmoryWeaponId = WeaponId
 
 export const ARMORY_WEAPONS: { id: ArmoryWeaponId; label: string; path: string; title: string; text: string }[] = [
   {
-    id: 'ar47',
-    label: 'AR-47',
-    path: '/weapons/ar47.glb',
-    title: 'AR-47, field-ready',
-    text: 'Matte anodized receiver, carbon-fiber M-LOK handguard, holographic red-dot and suppressor. Drag to inspect 360°.',
+    id: 'voidcore',
+    label: 'Void-Core',
+    path: WEAPONS.voidcore.modelPath,
+    title: 'Void-Core Cannon',
+    text: 'Black-and-gold open magnetic chamber suspending a miniature black-hole singularity. Fires purple gravity vortex blasts that pull enemies inward.',
   },
   {
-    id: 'mpz9',
-    label: 'MPZ-9',
-    path: '/weapons/mpz9.glb',
-    title: 'MPZ-9 Tactical SMG',
-    text: 'Compact gunmetal PDW with reflex optic, vertical foregrip and suppressed barrel for fast close-quarters pushes.',
+    id: 'subzero',
+    label: 'Sub-Zero Wub',
+    path: WEAPONS.subzero.modelPath,
+    title: 'Sub-Zero Wub',
+    text: 'Heavy sonic bass shotgun with an oversized subwoofer barrel and live cyan waveform meter. Blasts close-range shockwaves with knockback.',
   },
   {
-    id: 'longarc',
-    label: 'Longarc',
-    path: '/weapons/longarc.glb',
-    title: 'Longarc Precision Sniper',
-    text: 'Heavy fluted barrel, high-magnification tactical scope, and slate chassis built for long-range one-shot picks.',
+    id: 'prismarc',
+    label: 'Prism Arc',
+    path: WEAPONS.prismarc.modelPath,
+    title: 'Prism Arc',
+    text: 'Futuristic hard-light solar crossbow strung with a laser beam and blazing golden-orange plasma bolts for precision one-shot picks.',
+  },
+  {
+    id: 'voltfang',
+    label: 'Volt Fang',
+    path: WEAPONS.voltfang.modelPath,
+    title: 'Volt Fang',
+    text: 'Six floating crimson-black blade segments linked by crackling neon-green plasma for lightning-fast slashes and mid-range energy lashes.',
+  },
+  {
+    id: 'frostbite',
+    label: 'Frostbite',
+    path: WEAPONS.frostbite.modelPath,
+    title: 'Frostbite Needle',
+    text: 'High-RPM cryo-shard SMG topped with a glowing crystal tank and jagged ice barrel. Fires rapid ice-cyan shards that chill and slow targets.',
   },
 ]
 
@@ -47,14 +62,14 @@ function loadWeaponGltf(path: string): Promise<GLTF> {
 }
 
 export function preloadArmoryWeapons() {
-  for (const w of ARMORY_WEAPONS) {
-    void loadWeaponGltf(w.path).catch(() => undefined)
+  for (const id of WEAPON_ORDER) {
+    void loadWeaponGltf(WEAPONS[id].modelPath).catch(() => undefined)
   }
 }
 
 export async function loadArmoryWeaponMesh(id: ArmoryWeaponId): Promise<THREE.Group> {
-  const def = ARMORY_WEAPONS.find((w) => w.id === id) ?? ARMORY_WEAPONS[0]
-  const gltf = await loadWeaponGltf(def.path)
+  const def = WEAPONS[id] ?? WEAPONS.frostbite
+  const gltf = await loadWeaponGltf(def.modelPath)
   const clone = gltf.scene.clone(true)
   clone.traverse((o) => {
     const m = o as THREE.Mesh
@@ -66,25 +81,23 @@ export async function loadArmoryWeaponMesh(id: ArmoryWeaponId): Promise<THREE.Gr
         const std = mat as THREE.MeshStandardMaterial
         if (!std.isMeshStandardMaterial) return mat
         const copy = std.clone()
-        // Keep the real Meshy PBR texture & color faithful (no overbright scalar blowout)
-        copy.envMapIntensity = 0.85
+        copy.envMapIntensity = 0.9
         copy.needsUpdate = true
         return copy
       })
       m.material = Array.isArray(m.material) ? nextMats : nextMats[0]
     }
   })
-  // Normalize longest horizontal axis to ~1.45m so every rifle/SMG sits cleanly on the gunsmith cradles
+  // Normalize longest horizontal axis so every weapon sits cleanly on the gunsmith cradles
   const box = new THREE.Box3().setFromObject(clone)
   const size = box.getSize(new THREE.Vector3())
   const maxDim = Math.max(0.01, size.x, size.y, size.z)
-  const targetLen = id === 'mpz9' ? 1.12 : id === 'longarc' ? 1.62 : 1.42
+  const targetLen = id === 'frostbite' ? 1.18 : id === 'prismarc' ? 1.56 : id === 'voltfang' ? 1.38 : 1.42
   clone.scale.setScalar(targetLen / maxDim)
   clone.updateMatrixWorld(true)
   const scaled = new THREE.Box3().setFromObject(clone)
   const center = scaled.getCenter(new THREE.Vector3())
-  const yOffset = id === 'mpz9' ? 0.02 : id === 'ar47' ? 0.12 : 0.15
-  clone.position.set(-center.x, -scaled.min.y + yOffset, -center.z)
+  clone.position.set(-center.x, -scaled.min.y + 0.1, -center.z)
   const wrap = new THREE.Group()
   wrap.add(clone)
   return wrap

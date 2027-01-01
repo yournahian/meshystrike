@@ -1,75 +1,114 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { toast } from 'sonner'
-import { BuyMenu } from '@/components/BuyMenu'
+import { AccountModal } from '@/components/AccountModal'
+import { AuthScreen } from '@/components/AuthScreen'
 import { Gallery } from '@/components/Gallery'
-import { LobbyStage } from '@/components/LobbyStage'
-import type { OnlineKind } from '@/components/MultiplayerCard'
 import { GameCanvas } from '@/components/GameCanvas'
 import { Hud } from '@/components/Hud'
-import { Lobby } from '@/components/Lobby'
+import { Lobby, type LobbyTab } from '@/components/Lobby'
+import { LobbyStage } from '@/components/LobbyStage'
+import { MatchLoadingScreen } from '@/components/MatchLoadingScreen'
+import type { OnlineKind } from '@/components/MultiplayerCard'
 import { ResultPanel } from '@/components/ResultPanel'
+import { playUiClick, playUiHover, soundEngine } from '@/game/audio'
 import type { ArcStrikeEngine } from '@/game/engine'
-import type { Quality } from '@/game/renderSetup'
-import type { MatchReport, Snapshot } from '@/game/types'
-import { parseChainError, useArena } from '@/hooks/useArena'
 import { cleanName, type ClientMsg } from '@/game/mpShared'
-import { NetClient, NetError, type WelcomeMsg } from '@/net/client'
-import { WagerDepositDialog } from '@/components/WagerDialog'
-import { useWagers } from '@/hooks/useWagers'
-import { parseUsdc } from '@/onchain-money'
-import type { Hex } from 'viem'
-import { recordBotMatch, recordOnlineMatch, usernameFor } from '@/lib/profile'
-import { useSettings } from '@/lib/settings'
-import { useShop } from '@/hooks/useShop'
-import { itemById } from '@/lib/catalog'
-import { useEquipped } from '@/lib/inventory'
+import type { Quality } from '@/game/renderSetup'
 import { preloadSoldier, setOutfitTint, type EmoteId } from '@/game/soldierModel'
-import { CHARACTERS, getCharacterById, loadSelectedCharacterId, saveSelectedCharacterId, type CharacterDef } from '@/lib/charactersRegistry'
+import { WEAPON_ORDER, type MatchReport, type Snapshot, type WeaponId } from '@/game/types'
+import { awardCredits, recordCloudMatch, syncLoadoutToCloud, useAccount } from '@/lib/account'
+import { itemById, PASS_ITEM_ID } from '@/lib/catalog'
+import { getCharacterById, loadSelectedCharacterId, saveSelectedCharacterId, type CharacterDef } from '@/lib/charactersRegistry'
+import { useEquipped } from '@/lib/inventory'
+import { recordBotMatch, recordOnlineMatch } from '@/lib/profile'
+import { loadCallsign, loadSavedWeapon, saveWeapon, toEngineQuality, useSettings } from '@/lib/settings'
+import { NetClient } from '@/net/client'
 
-type Screen = 'lobby' | 'game' | 'result'
+type Screen = 'auth' | 'lobby' | 'loading' | 'game' | 'result'
 
 export default function App() {
-  const arena = useArena()
+  const account = useAccount()
+  const settings = useSettings()
+  const [accountModal, setAccountModal] = useState(false)
   const [engine, setEngine] = useState<ArcStrikeEngine | null>(null)
-  const [quality, setQuality] = useState<Quality>('high')
-  const [screen, setScreen] = useState<Screen>('lobby')
+  const [quality, setQuality] = useState<Quality>(() => toEngineQuality(settings.graphicsQuality))
+  const [callsign, setCallsign] = useState<string>(() => loadCallsign() || 'PROTOCOL')
+  const [screen, setScreen] = useState<Screen>('auth')
   const [snap, setSnap] = useState<Snapshot | null>(null)
   const [report, setReport] = useState<MatchReport | null>(null)
-  const [matchId, setMatchId] = useState<bigint | null>(null)
+  const [lastCredits, setLastCredits] = useState(0)
   const [gallery, setGallery] = useState(false)
   const [emote, setEmote] = useState<{ id: EmoteId | null; seq: number }>({ id: null, seq: 0 })
-  const settings = useSettings()
-  const shop = useShop()
-  const wagers = useWagers()
-  const [pending, setPending] = useState<{ net: NetClient; welcome: WelcomeMsg; name: string } | null>(null)
-  const [depositBusy, setDepositBusy] = useState(false)
-  const equipped = useEquipped(arena.address ?? 'guest')
+  const equipped = useEquipped(account?.id ?? 'guest')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [onlineError, setOnlineError] = useState<string | null>(null)
   const [characterId, setCharacterId] = useState<string>(() => loadSelectedCharacterId())
+  const [lobbyTab, setLobbyTab] = useState<LobbyTab>('play')
+  const [selectedWeapon, setSelectedWeapon] = useState<WeaponId>(() => {
+    const saved = loadSavedWeapon() as WeaponId
+    return WEAPON_ORDER.includes(saved) ? saved : 'frostbite'
+  })
   const character = getCharacterById(characterId)
 
   const selectCharacter = useCallback((c: CharacterDef) => {
     setCharacterId(c.id)
     saveSelectedCharacterId(c.id)
-  }, [])
+    syncLoadoutToCloud(c.id, selectedWeapon)
+  }, [selectedWeapon])
 
-  // Only preload the active character so startup stays fast and Armory/Gallery never lags
+  const selectWeapon = useCallback((w: WeaponId) => {
+    setSelectedWeapon(w)
+    saveWeapon(w)
+    syncLoadoutToCloud(characterId, w)
+  }, [characterId])
+
+  // Sync cloud profile callsign & saved loadout when Supabase session hydrates
+  useEffect(() => {
+    if (!account?.cloud) return
+    setCallsign(account.username)
+    if (account.selectedHero) {
+      setCharacterId(account.selectedHero)
+      saveSelectedCharacterId(account.selectedHero)
+    }
+    if (account.selectedWeapon && WEAPON_ORDER.includes(account.selectedWeapon as WeaponId)) {
+      setSelectedWeapon(account.selectedWeapon as WeaponId)
+      saveWeapon(account.selectedWeapon)
+    }
+  }, [account?.id, account?.cloud])
+
   useEffect(() => {
     preloadSoldier(character.modelPath)
-  }, [character.modelPath])
+    engine?.setPlayerHero(character.modelPath, character.id)
+  }, [engine, character.modelPath, character.id])
 
-  const addressRef = useRef<string | undefined>(undefined)
+  const accountIdRef = useRef<string | undefined>(undefined)
   useEffect(() => {
-    addressRef.current = arena.address
-  }, [arena.address])
+    accountIdRef.current = account?.id
+  }, [account?.id])
 
   const onMatchEnd = useCallback((r: MatchReport) => {
-    recordBotMatch(addressRef.current, r)
+    const kills = r.rounds.reduce((n, rd) => n + rd.kills.length, 0)
+    const headshots = r.rounds.reduce((n, rd) => n + rd.kills.filter((k) => k.hs).length, 0)
+    const wonRounds = r.rounds.filter((rd) => rd.won).length
+    const won = (r.blueKills ?? 0) >= (r.redKills ?? 0)
+    const earned = accountIdRef.current ? kills * 15 + wonRounds * 30 + (won ? 60 : 0) : 0
+    recordBotMatch(accountIdRef.current, r)
+    if (earned > 0) awardCredits(earned)
+    void recordCloudMatch({
+      heroId: characterId,
+      weaponId: selectedWeapon,
+      kills,
+      deaths: r.deaths ?? 0,
+      headshots,
+      blueKills: r.blueKills ?? kills,
+      redKills: r.redKills ?? 0,
+      won,
+      durationMs: r.durationMs,
+      creditsEarned: earned,
+    })
+    setLastCredits(earned)
     setReport(r)
     setScreen('result')
-  }, [])
+  }, [characterId, selectedWeapon])
 
   const onPvpClosed = useCallback((reason: string) => {
     setOnlineError(reason)
@@ -78,256 +117,214 @@ export default function App() {
 
   useEffect(() => {
     engine?.setSensitivity(settings)
+    soundEngine.setVolumes(settings.music, settings.musicVolume, settings.sfxVolume, settings.voiceVolume)
   }, [engine, settings])
 
-  // equipped cosmetics: weapon skin on the first-person weapon, outfit on the lobby operator
+  // Seamless lobby music across Auth, Lobby, HEROES, WEAPONS, SETTINGS (1.5s crossfade, never restarts)
+  useEffect(() => {
+    if (screen === 'auth' || screen === 'lobby') {
+      soundEngine.setPaused(false)
+      soundEngine.playMusic('music/lobby_theme', 1.5)
+    }
+  }, [screen])
+
+  // Global Valorant-style tactical UI hover tick + button click SFX (sample-based, zero oscillators)
+  useEffect(() => {
+    let lastHoverBtn: Element | null = null
+    const onClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('button')) playUiClick()
+    }
+    const onOver = (e: MouseEvent) => {
+      const btn = (e.target as HTMLElement | null)?.closest('button') ?? null
+      if (btn && btn !== lastHoverBtn) {
+        lastHoverBtn = btn
+        playUiHover()
+      } else if (!btn) {
+        lastHoverBtn = null
+      }
+    }
+    window.addEventListener('click', onClick)
+    window.addEventListener('mouseover', onOver)
+    return () => {
+      window.removeEventListener('click', onClick)
+      window.removeEventListener('mouseover', onOver)
+    }
+  }, [])
+
+  const owned = new Set(account?.ownedItems ?? [])
+  const hasPass = owned.has(PASS_ITEM_ID)
+
   useEffect(() => {
     const skin = itemById(equipped.weaponSkin)
-    const allowed = skin && (!shop.live || shop.owned.has(skin.id) || (skin.passOnly && shop.hasPass))
+    const allowed = skin && (owned.has(skin.id) || (skin.passOnly && hasPass))
     engine?.setWeaponSkin(allowed && skin ? { tint: skin.tint, accent: skin.accent, weapon: skin.weapon } : null)
-  }, [engine, equipped.weaponSkin, shop.live, shop.owned, shop.hasPass])
+  }, [engine, equipped.weaponSkin, account?.ownedItems, hasPass])
 
   useEffect(() => {
     const outfit = itemById(equipped.outfit)
-    const allowed = outfit && (!shop.live || shop.owned.has(outfit.id) || (outfit.passOnly && shop.hasPass))
+    const allowed = outfit && (owned.has(outfit.id) || (outfit.passOnly && hasPass))
     setOutfitTint(allowed && outfit ? outfit.tint : null)
-  }, [equipped.outfit, shop.live, shop.owned, shop.hasPass])
+  }, [equipped.outfit, account?.ownedItems, hasPass])
 
-  // the arena renderer sleeps while the lobby or gallery covers the screen
+  // Only simulate the in-game Three.js arena while actively in a match
   useEffect(() => {
-    engine?.suspend(screen === 'lobby' || gallery)
+    engine?.suspend(screen !== 'game' || gallery)
   }, [engine, screen, gallery])
 
   useEffect(() => {
-    if (!engine) return
+    if (!engine || screen !== 'game') return
+    setSnap(engine.snapshot())
     const id = setInterval(() => setSnap(engine.snapshot()), 80)
     return () => clearInterval(id)
-  }, [engine])
+  }, [engine, screen])
 
-  const startPractice = () => {
-    setError(null)
-    setMatchId(null)
-    arena.setSubmitStep('idle')
+  const beginMatchFlow = useCallback(() => {
+    setScreen('loading')
+  }, [])
+
+  const warmupMatch = useCallback(() => (engine ? engine.warmup() : Promise.resolve()), [engine])
+
+  const finishLoadingIntoMatch = useCallback(() => {
     setScreen('game')
-    engine?.startMatch()
-  }
-
-  const startRanked = async () => {
-    setError(null)
-    setBusy(true)
-    try {
-      const id = await arena.enterMatch()
-      setMatchId(id)
-      arena.setSubmitStep('idle')
-      setScreen('game')
-      engine?.startMatch()
-    } catch (err) {
-      setError(parseChainError(err))
-    } finally {
-      setBusy(false)
-    }
-  }
+    engine?.startMatch(selectedWeapon)
+  }, [engine, selectedWeapon])
 
   const playOnline = async (kind: OnlineKind, code?: string) => {
     if (!engine) return
-    if (!arena.address) {
-      setOnlineError('Connect your wallet to play online. Your address is your username.')
+    if (!account) {
+      setAccountModal(true)
       return
     }
     setOnlineError(null)
     setBusy(true)
     const net = new NetClient()
     try {
-      const callsign = cleanName(usernameFor(arena.address))
+      const name = cleanName(account.username)
       const first: ClientMsg =
-        kind === 'global' ? { t: 'global', name: callsign } : kind === 'create' ? { t: 'create', name: callsign } : { t: 'join', name: callsign, code: code ?? '' }
+        kind === 'global'
+          ? { t: 'global', name }
+          : kind === 'create'
+            ? { t: 'create', name }
+            : { t: 'join', name, code: code ?? '' }
       const welcome = await net.connect(first)
-      setMatchId(null)
       setScreen('game')
-      engine.startPvp(net, welcome, callsign)
+      engine.startPvp(net, welcome, name)
     } catch (err) {
       net.close()
-      if (err instanceof NetError && err.needAuth && kind === 'join') {
-        await joinStaked(code ?? '', cleanName(usernameFor(arena.address)))
-      } else setOnlineError(parseChainError(err))
+      setOnlineError(err instanceof Error ? err.message : 'Could not connect to multiplayer.')
     } finally {
       setBusy(false)
     }
-  }
-
-  const startOnline = (net: NetClient, welcome: WelcomeMsg, name: string) => {
-    setMatchId(null)
-    setScreen('game')
-    engine?.startPvp(net, welcome, name)
-  }
-
-  /** A room code that turned out to be staked: sign in, then ask for the deposit. */
-  const joinStaked = async (code: string, callsign: string) => {
-    const net = new NetClient()
-    try {
-      const auth = await wagers.signIn()
-      const welcome = await net.connect({ t: 'join', name: callsign, code, auth })
-      if (welcome.wager && !welcome.wager.you) setPending({ net, welcome, name: callsign })
-      else startOnline(net, welcome, callsign)
-    } catch (err) {
-      net.close()
-      setOnlineError(parseChainError(err))
-    }
-  }
-
-  const createWager = async (stakeUsdc: string, maxPlayers: number) => {
-    if (!engine || !arena.address) {
-      setOnlineError('Connect your wallet to play staked rooms.')
-      return
-    }
-    setOnlineError(null)
-    setBusy(true)
-    let net: NetClient | null = null
-    try {
-      const callsign = cleanName(usernameFor(arena.address))
-      const stake = parseUsdc(stakeUsdc)
-      const { salt } = await wagers.createRoom(stake, maxPlayers)
-      const auth = await wagers.signIn()
-      net = new NetClient()
-      const welcome = await net.connect({ t: 'create', name: callsign, wager: { auth, salt, stake: stake.toString(), maxPlayers } })
-      startOnline(net, welcome, callsign)
-    } catch (err) {
-      net?.close()
-      setOnlineError(parseChainError(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const confirmDeposit = async () => {
-    const w = pending?.welcome.wager
-    if (!pending || !w) return
-    setDepositBusy(true)
-    setOnlineError(null)
-    try {
-      await wagers.deposit(w.roomId as Hex, BigInt(w.stake))
-      pending.net.send({ t: 'funded' })
-      startOnline(pending.net, pending.welcome, pending.name)
-      setPending(null)
-    } catch (err) {
-      setOnlineError(parseChainError(err))
-    } finally {
-      setDepositBusy(false)
-    }
-  }
-
-  const cancelDeposit = () => {
-    pending?.net.close()
-    setPending(null)
   }
 
   const recorded = useRef(false)
   useEffect(() => {
     const p = snap?.pvp
-    if (!p) {
-      recorded.current = false
-      return
-    }
-    if (!p.ended) {
+    if (!p || !p.ended) {
       recorded.current = false
       return
     }
     if (recorded.current) return
     recorded.current = true
     const me = p.scores.find((row) => row.id === p.myId)
-    recordOnlineMatch(arena.address, me?.kills ?? 0, p.winnerIsMe)
-  }, [snap?.pvp, arena.address])
+    const kills = me?.kills ?? 0
+    recordOnlineMatch(account?.id, kills, p.winnerIsMe)
+    if (account) awardCredits(kills * 20 + (p.winnerIsMe ? 100 : 25))
+  }, [snap?.pvp, account])
 
   const leaveMatch = () => {
     engine?.leaveMatch()
     setScreen('lobby')
   }
 
-  const submit = async () => {
-    if (matchId === null || !report) return
-    setError(null)
-    try {
-      await arena.submitScore(matchId, report)
-      toast.success('Score recorded onchain')
-    } catch (err) {
-      setError(parseChainError(err))
-    }
-  }
-
-  const claim = async () => {
-    if (arena.prevSeason === undefined) return
-    setBusy(true)
-    setError(null)
-    try {
-      await arena.claimSeason(arena.prevSeason)
-      toast.success('Prize paid to the season winner')
-    } catch (err) {
-      setError(parseChainError(err))
-    } finally {
-      setBusy(false)
-    }
-  }
+  // Determine 3D Showcase Stage configuration for Lobby / Result (Auth uses the 5-Hero Squad Key Art)
+  const showStage = (screen === 'lobby' || screen === 'result') && !gallery
+  const stageMode = screen === 'lobby' && lobbyTab === 'weapons' ? 'armory' : 'hangar'
+  const stageModelPath = character.modelPath
+  const stageWatermark =
+    screen === 'result'
+      ? 'MVP'
+      : lobbyTab === 'weapons'
+        ? 'ARMORY'
+        : 'TECH OUTPOST'
+  const stageAlign = screen === 'result' ? 'left' : 'center'
 
   return (
     <div className="fixed inset-0 overflow-hidden bg-[var(--bg)]">
       <GameCanvas quality={quality} onEngine={setEngine} onMatchEnd={onMatchEnd} onPvpClosed={onPvpClosed} />
 
       {screen === 'game' && snap && (
-        <>
-          <Hud snap={snap} onResume={() => engine?.requestLock()} onLeave={leaveMatch} />
-          {snap.phase === 'buy' && (
-            <BuyMenu snap={snap} onBuy={(item) => engine?.buy(item)} onReady={() => engine?.ready()} onLeave={leaveMatch} />
-          )}
-        </>
+        <Hud snap={snap} heroId={character.id} onResume={() => engine?.requestLock()} onLeave={leaveMatch} />
       )}
 
-      {screen === 'lobby' && !gallery && (
-        <LobbyStage modelPath={character.modelPath} fallbackTint={character.fallbackTint} emote={emote} />
+      {showStage && (
+        <LobbyStage
+          mode={stageMode}
+          modelPath={stageModelPath}
+          weaponId={selectedWeapon}
+          fallbackTint={character.fallbackTint}
+          emote={screen === 'lobby' ? emote : undefined}
+          watermark={stageWatermark}
+          align={stageAlign}
+        />
+      )}
+
+      {screen === 'auth' && (
+        <AuthScreen
+          onEnter={(name) => {
+            setCallsign(name)
+            setScreen('lobby')
+          }}
+        />
       )}
 
       {screen === 'lobby' && (
         <Lobby
-          arena={arena}
+          account={account}
+          callsign={callsign}
+          onOpenAccount={() => setAccountModal(true)}
           quality={quality}
           onQuality={setQuality}
-          onPractice={startPractice}
-          onRanked={() => void startRanked()}
-          onClaim={() => void claim()}
+          onPractice={beginMatchFlow}
           onGallery={() => setGallery(true)}
-          wagersLive={wagers.live}
-          onCreateWager={(stake, seats) => void createWager(stake, seats)}
           onPlayOnline={(kind, code) => void playOnline(kind, code)}
           onlineError={onlineError}
           busy={busy}
-          error={error}
           character={character}
           onSelectCharacter={(c) => {
             setEmote({ id: null, seq: 0 })
             selectCharacter(c)
           }}
+          selectedWeapon={selectedWeapon}
+          onSelectWeapon={selectWeapon}
+          tab={lobbyTab}
+          onTabChange={setLobbyTab}
           onEmote={(id) => setEmote((prev) => ({ id, seq: prev.seq + 1 }))}
+        />
+      )}
+
+      {screen === 'loading' && (
+        <MatchLoadingScreen
+          callsign={account?.username || callsign}
+          playerHero={character}
+          onWarmup={warmupMatch}
+          onComplete={finishLoadingIntoMatch}
         />
       )}
 
       {gallery && <Gallery onClose={() => setGallery(false)} characterModelPath={character.modelPath} />}
 
-      {pending?.welcome.wager && (
-        <WagerDepositDialog wager={pending.welcome.wager} busy={depositBusy} error={onlineError} onDeposit={() => void confirmDeposit()} onCancel={cancelDeposit} />
-      )}
+      {accountModal && <AccountModal account={account} onClose={() => setAccountModal(false)} />}
 
       {screen === 'result' && report && (
         <ResultPanel
           report={report}
-          ranked={matchId !== null}
-          submitStep={arena.submitStep}
-          submitHash={arena.submitHash}
-          error={error}
-          onSubmit={() => void submit()}
-          onAgain={startPractice}
-          onLobby={() => {
-            setError(null)
-            setScreen('lobby')
-          }}
+          callsign={account?.username || callsign}
+          heroId={character.id}
+          creditsEarned={lastCredits}
+          onAgain={beginMatchFlow}
+          onLobby={() => setScreen('lobby')}
         />
       )}
     </div>

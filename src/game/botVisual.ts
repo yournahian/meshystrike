@@ -3,6 +3,7 @@ import { CHARACTERS } from '@/lib/charactersRegistry'
 import { buildCharacter, type CharacterRig } from './characters'
 import { Ragdoll } from './ragdoll'
 import { createSoldierSync, loadSoldier, preloadSoldier, type Soldier } from './soldierModel'
+import { applyEnemyRimGlow } from './teamIndicators'
 
 /** What a bot's body is doing this frame, independent of how it is drawn. */
 export interface BotPose {
@@ -144,15 +145,16 @@ class AsyncSoldierVisual implements BotVisual {
   private deadYaw = 0
   private disposed = false
 
-  constructor(modelPath: string) {
+  constructor(modelPath: string, team: 'red' | 'blue' = 'red') {
     this.muzzle.position.set(0, 1.35, 0.5)
     this.root.add(this.muzzle)
-    void loadSoldier(modelPath, { faction: 'hostile', detail: false })
+    void loadSoldier(modelPath, { faction: team === 'red' ? 'hostile' : 'ct', detail: false })
       .then((soldier) => {
         if (this.disposed) {
           soldier.dispose()
           return
         }
+        if (team === 'red') applyEnemyRimGlow(soldier.root)
         const vis = new SoldierVisual(soldier)
         this.inner = vis
         this.root.add(vis.root)
@@ -188,14 +190,17 @@ class AsyncSoldierVisual implements BotVisual {
 
 let preloadedAll = false
 
-/** Spawns a distinct custom 3D operator for each bot index (Sam, Bobbilee, Ezgi, Tim, Mike). */
-export function createBotVisual(index = 0): BotVisual {
+/** Spawns a distinct custom 3D operator for each bot index with team-specific rim highlight. */
+export function createBotVisual(index = 0, team: 'red' | 'blue' = 'red'): BotVisual {
   if (!preloadedAll) {
     preloadedAll = true
     for (const c of CHARACTERS) preloadSoldier(c.modelPath)
   }
   const modelPath = CHARACTERS[index % CHARACTERS.length]?.modelPath
-  const soldier = createSoldierSync({ faction: 'hostile', detail: false }, modelPath)
-  if (soldier) return new SoldierVisual(soldier)
-  return modelPath ? new AsyncSoldierVisual(modelPath) : new BoxVisual()
+  const soldier = createSoldierSync({ faction: team === 'red' ? 'hostile' : 'ct', detail: false }, modelPath)
+  if (soldier) {
+    if (team === 'red') applyEnemyRimGlow(soldier.root)
+    return new SoldierVisual(soldier)
+  }
+  return modelPath ? new AsyncSoldierVisual(modelPath, team) : new BoxVisual()
 }

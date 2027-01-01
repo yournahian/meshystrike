@@ -4,10 +4,12 @@ export interface CharacterDef {
   codename: string
   role: string
   bio: string
-  /** Path relative to public/ — put your .glb files inside public/models/ */
+  /** Path relative to public/ — rigged & animated Meshy GLB inside public/models/heroes/ */
   modelPath: string
   /** Accent color for badges & lobby highlights */
   accent: string
+  /** Signature Meshy emote label for this hero */
+  signatureEmote: string
   /** Fallback color tint when using the procedural character before a .glb is added */
   fallbackTint: string | null
   stats: {
@@ -18,68 +20,73 @@ export interface CharacterDef {
 }
 
 /**
- * Character roster for Arc Strike.
- * All 5 custom 3D rigged & idle-animated characters live in `public/models/`.
+ * Hero roster for Meshy Strike.
+ * All 5 custom 3D Meshy-rigged & animated heroes live in `public/models/heroes/<id>/`.
  */
 export const CHARACTERS: CharacterDef[] = [
   {
-    id: 'sam-sealey',
-    name: 'Sam Sealey',
-    codename: 'CIRCLE-01',
-    role: 'Squad Commander',
-    bio: 'Frontline tactical commander outfitted in Circle-division matte black plate carrier gear.',
-    modelPath: '/models/sam-sealey.glb',
+    id: 'solarflare',
+    name: 'Solarflare',
+    codename: 'SOLAR-01',
+    role: 'Solar Speedster',
+    bio: 'Aerodynamic white, orange, and navy speedster suit powered by a blazing solar-plasma chest core and visor mask.',
+    modelPath: '/models/heroes/solarflare/idle.glb',
+    accent: '#ff8c1a',
+    signatureEmote: 'Victory Cheer',
+    fallbackTint: '#ff8c1a',
+    stats: { armor: 84, speed: 98, precision: 92 },
+  },
+  {
+    id: 'phantom-veil',
+    name: 'Phantom Veil',
+    codename: 'SHADOW-02',
+    role: 'Shadow Vigilante',
+    bio: 'Dark hooded stealth anti-hero draped in a tattered crimson cape with crackling violet kinetic-energy gauntlets.',
+    modelPath: '/models/heroes/phantom-veil/idle.glb',
+    accent: '#a855f7',
+    signatureEmote: 'Boom Dance',
+    fallbackTint: '#4c1d95',
+    stats: { armor: 82, speed: 95, precision: 96 },
+  },
+  {
+    id: 'titan-volt',
+    name: 'Titan Volt',
+    codename: 'VOLT-03',
+    role: 'Heavy Lightning Tank',
+    bio: 'Massive muscular cobalt-titanium exo-suit charged by an overdriven electric lightning core across chest and shoulders.',
+    modelPath: '/models/heroes/titan-volt/idle.glb',
     accent: '#38bdf8',
-    fallbackTint: null,
-    stats: { armor: 92, speed: 84, precision: 91 },
+    signatureEmote: 'Victory Fist Pump',
+    fallbackTint: '#1d4ed8',
+    stats: { armor: 99, speed: 78, precision: 86 },
   },
   {
-    id: 'bobbilee-hartman',
-    name: 'Bobbilee Hartman',
-    codename: 'ARC-02',
-    role: 'Tactical Recon',
-    bio: 'Precision flanker and Arc division operative with high-mobility slate tactical rig.',
-    modelPath: '/models/bobbilee-hartman.glb',
-    accent: '#f59e0b',
-    fallbackTint: '#3b4d63',
-    stats: { armor: 82, speed: 94, precision: 95 },
+    id: 'aether-blade',
+    name: 'Aether Blade',
+    codename: 'MYSTIC-04',
+    role: 'Mystic Heroine',
+    bio: 'Emerald-and-gold cropped tactical jacket, cybernetic half-face mask, and floating golden arcane rune rings on both arms.',
+    modelPath: '/models/heroes/aether-blade/idle.glb',
+    accent: '#10b981',
+    signatureEmote: 'All Night Dance',
+    fallbackTint: '#047857',
+    stats: { armor: 86, speed: 93, precision: 95 },
   },
   {
-    id: 'ezgi-yaltay-mandal',
-    name: 'Ezgi Yaltay Mandal',
-    codename: 'VANGUARD-03',
-    role: 'Assault Specialist',
-    bio: 'Sharp-eyed entry operator wearing arctic-white tactical armor and gold-trimmed chest rig.',
-    modelPath: '/models/ezgi-yaltay-mandal.glb',
-    accent: '#fbbf24',
-    fallbackTint: '#6b3a2e',
-    stats: { armor: 86, speed: 90, precision: 93 },
-  },
-  {
-    id: 'tim-baker',
-    name: 'Tim Baker',
-    codename: 'OVERWATCH-04',
-    role: 'Marksman & Comms',
-    bio: 'Tactical overwatch specialist equipped with olive-drab plate carrier, comms rig, and precision optics.',
-    modelPath: '/models/tim-baker.glb',
-    accent: '#84cc16',
-    fallbackTint: '#3f4f3c',
-    stats: { armor: 88, speed: 82, precision: 97 },
-  },
-  {
-    id: 'mike-ferrer',
-    name: 'Mike Ferrer',
-    codename: 'BREACH-05',
-    role: 'Close Quarters',
-    bio: 'High-tempo breacher in slate-blue combat fatigues and emerald-trimmed modular armor.',
-    modelPath: '/models/mike-ferrer.glb',
-    accent: '#39ff88',
-    fallbackTint: '#2b4f45',
-    stats: { armor: 90, speed: 89, precision: 88 },
+    id: 'cryo-nova',
+    name: 'Cryo Nova',
+    codename: 'CRYO-05',
+    role: 'Ice Sentinel',
+    bio: 'Pearl-white and glacier-cyan cryo-armor crowned with crystalline ice shoulders and a sleek full-face sentinel helmet.',
+    modelPath: '/models/heroes/cryo-nova/idle.glb',
+    accent: '#22d3ee',
+    signatureEmote: 'Big Wave Hello',
+    fallbackTint: '#0891b2',
+    stats: { armor: 92, speed: 88, precision: 94 },
   },
 ]
 
-const STORAGE_KEY = 'arc-strike:selected-character'
+const STORAGE_KEY = 'meshy-strike:selected-character'
 
 export function loadSelectedCharacterId(): string {
   try {

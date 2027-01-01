@@ -1,13 +1,13 @@
 import { useSyncExternalStore } from 'react'
 
-/** What the player has equipped. 0 means the default look. Saved in this browser per wallet. */
+/** What the player has equipped. 0 means the default look. Saved in this browser per account. */
 export interface Equipped {
   weaponSkin: number
   outfit: number
 }
 
 const NONE: Equipped = { weaponSkin: 0, outfit: 0 }
-const KEY = 'arc-strike-equipped'
+const KEY = 'meshy-strike-equipped'
 
 function load(): Record<string, Equipped> {
   try {
@@ -21,8 +21,8 @@ function load(): Record<string, Equipped> {
 let store = load()
 const listeners = new Set<() => void>()
 
-export function setEquipped(address: string, patch: Partial<Equipped>) {
-  const key = address.toLowerCase()
+export function setEquipped(accountId: string, patch: Partial<Equipped>) {
+  const key = accountId.toLowerCase()
   store = { ...store, [key]: { ...NONE, ...store[key], ...patch } }
   try {
     window.localStorage.setItem(KEY, JSON.stringify(store))
@@ -32,12 +32,12 @@ export function setEquipped(address: string, patch: Partial<Equipped>) {
   listeners.forEach((l) => l())
 }
 
-export function useEquipped(address: string | undefined): Equipped {
+export function useEquipped(accountId: string | undefined): Equipped {
   return useSyncExternalStore(
     (cb) => {
       listeners.add(cb)
       return () => listeners.delete(cb)
     },
-    () => (address ? store[address.toLowerCase()] ?? NONE : NONE),
+    () => (accountId ? store[accountId.toLowerCase()] ?? NONE : NONE),
   )
 }

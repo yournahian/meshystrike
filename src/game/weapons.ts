@@ -1,19 +1,92 @@
 import * as THREE from 'three'
-import type { WeaponId } from './types'
-import { buildDetailedRifle } from './weaponModels'
+import { WEAPONS, type WeaponId } from './types'
+import { loadArmoryWeaponMesh } from './weaponShowcase'
 
 export interface ViewModel {
   group: THREE.Group
   muzzle: THREE.Object3D
-  /** Where spent brass leaves the weapon. */
+  /** Where spent energy cells / brass leave the weapon. */
   ejection: THREE.Object3D
   /** Vertical offset that lines the sight up with the eye when aiming down sights. */
   adsY: number
+  /** Updates the stylized armored forearms & gloved hands to match the selected hero's colors. */
+  setHeroPalette: (heroId: string) => void
   dispose: () => void
 }
 
-const BODY = '#18222f'
-const ACCENT = '#acc6e9'
+const HERO_ARM_PALETTES: Record<string, { armor: string; undersuit: string; accent: string }> = {
+  solarflare:     { armor: '#f1f5f9', undersuit: '#1a2742', accent: '#ff8a1f' },
+  'phantom-veil': { armor: '#1c202c', undersuit: '#11131a', accent: '#a855f7' },
+  'titan-volt':   { armor: '#2b4d7c', undersuit: '#17202c', accent: '#38bdf8' },
+  'aether-blade': { armor: '#145a46', undersuit: '#141e24', accent: '#f4c14a' },
+  'cryo-nova':    { armor: '#edf4ff', undersuit: '#162d47', accent: '#38e8ff' },
+}
+
+/** Builds sleek hero-matched armored forearms & gloved hands firmly gripping the FPS weapon handle & foregrip. */
+function buildHeroArmoredHands(heroId: string, owned: { dispose: () => void }[]) {
+  const pal = HERO_ARM_PALETTES[heroId] ?? HERO_ARM_PALETTES['cryo-nova']
+  const armorMat = new THREE.MeshStandardMaterial({ color: pal.armor, metalness: 0.55, roughness: 0.34 })
+  const suitMat = new THREE.MeshStandardMaterial({ color: pal.undersuit, metalness: 0.25, roughness: 0.65 })
+  const accentMat = new THREE.MeshBasicMaterial({ color: pal.accent, toneMapped: false })
+  armorMat.userData.noSkin = true
+  suitMat.userData.noSkin = true
+  accentMat.userData.noSkin = true
+  owned.push(armorMat, suitMat, accentMat)
+
+  const hands = new THREE.Group()
+
+  const buildArm = (side: 'right' | 'left') => {
+    const arm = new THREE.Group()
+    const foreGeo = new THREE.CylinderGeometry(0.036, 0.044, 0.30, 10)
+    const cuffGeo = new THREE.CylinderGeometry(0.041, 0.042, 0.055, 10)
+    const trimGeo = new THREE.BoxGeometry(0.014, 0.22, 0.014)
+    const palmGeo = new THREE.BoxGeometry(0.068, 0.052, 0.088)
+    const thumbGeo = new THREE.BoxGeometry(0.022, 0.024, 0.056)
+    owned.push(foreGeo, cuffGeo, trimGeo, palmGeo, thumbGeo)
+
+    const fore = new THREE.Mesh(foreGeo, armorMat)
+    fore.rotation.x = Math.PI / 2
+    fore.position.set(0, 0, 0.16)
+
+    const cuff = new THREE.Mesh(cuffGeo, suitMat)
+    cuff.rotation.x = Math.PI / 2
+    cuff.position.set(0, 0, 0.025)
+
+    const trim = new THREE.Mesh(trimGeo, accentMat)
+    trim.rotation.x = Math.PI / 2
+    trim.position.set(side === 'right' ? 0.036 : -0.036, 0.015, 0.14)
+
+    const palm = new THREE.Mesh(palmGeo, suitMat)
+    palm.position.set(0, -0.005, -0.025)
+
+    const thumb = new THREE.Mesh(thumbGeo, armorMat)
+    thumb.position.set(side === 'right' ? -0.035 : 0.035, 0.012, -0.02)
+
+    arm.add(fore, cuff, trim, palm, thumb)
+    return arm
+  }
+
+  // Right hand firmly gripping the weapon handle/receiver
+  const rightArm = buildArm('right')
+  rightArm.position.set(0.03, -0.08, 0.09)
+  rightArm.rotation.set(0.18, -0.08, -0.08)
+  hands.add(rightArm)
+
+  // Left hand angled cleanly forward gripping the weapon foregrip/handguard
+  const leftArm = buildArm('left')
+  leftArm.position.set(-0.075, -0.075, -0.10)
+  leftArm.rotation.set(0.12, 0.36, 0.22)
+  hands.add(leftArm)
+
+  const setHeroPalette = (id: string) => {
+    const next = HERO_ARM_PALETTES[id] ?? HERO_ARM_PALETTES['cryo-nova']
+    armorMat.color.set(next.armor)
+    suitMat.color.set(next.undersuit)
+    accentMat.color.set(next.accent)
+  }
+
+  return { hands, setHeroPalette }
+}
 
 export interface SkinLook {
   tint: string
@@ -50,111 +123,88 @@ export function applySkin(vm: ViewModel, skin: SkinLook | null) {
   })
 }
 
-/** Builds a first-person weapon plus forearms from primitives. Barrel points down -Z. */
-export function buildViewModel(id: WeaponId): ViewModel {
+const VM_CONFIG: Record<WeaponId, { scale: number; pos: [number, number, number]; rotY: number; muzzleZ: number; adsY: number }> = {
+  frostbite: { scale: 0.50, pos: [0, 0.0, -0.06], rotY: Math.PI / 2, muzzleZ: -0.44, adsY: 0.06 },
+  voltfang:  { scale: 0.58, pos: [0.02, -0.02, -0.10], rotY: Math.PI / 2, muzzleZ: -0.60, adsY: 0.05 },
+  subzero:   { scale: 0.52, pos: [0, -0.01, -0.06], rotY: Math.PI / 2, muzzleZ: -0.48, adsY: 0.06 },
+  voidcore:  { scale: 0.54, pos: [0, 0.0, -0.08], rotY: Math.PI / 2, muzzleZ: -0.52, adsY: 0.06 },
+  prismarc:  { scale: 0.54, pos: [0, 0.0, -0.08], rotY: Math.PI / 2, muzzleZ: -0.56, adsY: 0.06 },
+}
+
+/** Builds a first-person weapon viewmodel from its Meshy 3D GLB with hero-matched armored forearms & gloved hands. */
+export function buildViewModel(id: WeaponId, heroId = 'cryo-nova'): ViewModel {
+  const def = WEAPONS[id]
+  const cfg = VM_CONFIG[id]
   const g = new THREE.Group()
   const owned: { dispose: () => void }[] = []
-  const body = new THREE.MeshStandardMaterial({ color: BODY, metalness: 0.85, roughness: 0.32, envMapIntensity: 1.4 })
-  const steel = new THREE.MeshStandardMaterial({ color: '#2c3a4d', metalness: 0.95, roughness: 0.22, envMapIntensity: 1.6 })
-  const accent = new THREE.MeshStandardMaterial({ color: ACCENT, metalness: 0.4, roughness: 0.4, emissive: '#3a5a86', emissiveIntensity: 0.55 })
-  const sleeve = new THREE.MeshStandardMaterial({ color: '#122d45', roughness: 0.85 })
-  const glove = new THREE.MeshStandardMaterial({ color: '#0b1522', roughness: 0.7 })
-  sleeve.userData.noSkin = true
-  glove.userData.noSkin = true
-  owned.push(body, steel, accent, sleeve, glove)
 
-  const box = (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number, rx = 0) => {
-    const geo = new THREE.BoxGeometry(w, h, d)
-    owned.push(geo)
-    const mesh = new THREE.Mesh(geo, m)
-    mesh.position.set(x, y, z)
-    mesh.rotation.x = rx
-    g.add(mesh)
-    return mesh
-  }
-  const cyl = (r: number, len: number, m: THREE.Material, x: number, y: number, z: number) => {
-    const geo = new THREE.CylinderGeometry(r, r, len, 16)
-    owned.push(geo)
-    const mesh = new THREE.Mesh(geo, m)
-    mesh.rotation.x = Math.PI / 2
-    mesh.position.set(x, y, z)
-    g.add(mesh)
-    return mesh
-  }
+  // Stylized armored forearms & gloved hands gripping the handle & foregrip (zero floating gun in 1P!)
+  const { hands, setHeroPalette } = buildHeroArmoredHands(heroId, owned)
+  g.add(hands)
 
-  let muzzleZ = -0.5
-  let muzzleObj: THREE.Object3D | null = null
-  let ejectObj: THREE.Object3D | null = null
-  let adsY = 0.08
-  switch (id) {
-    case 'p9':
-      box(0.05, 0.07, 0.26, steel, 0, 0.02, -0.16)
-      box(0.052, 0.012, 0.2, accent, 0, 0.058, -0.16)
-      box(0.04, 0.12, 0.06, body, 0, -0.06, -0.03, 0.22)
-      cyl(0.012, 0.05, body, 0, 0.02, -0.3)
-      muzzleZ = -0.34
-      break
-    case 'mpz':
-      box(0.06, 0.09, 0.34, body, 0, 0, -0.2)
-      box(0.062, 0.014, 0.3, accent, 0, 0.05, -0.2)
-      box(0.04, 0.15, 0.05, steel, 0, -0.11, -0.2, 0.08)
-      box(0.04, 0.1, 0.06, body, 0, -0.07, -0.05, 0.22)
-      box(0.05, 0.07, 0.18, body, 0, -0.01, 0.04)
-      cyl(0.014, 0.12, steel, 0, 0.012, -0.43)
-      // open reflex frame with an empty window
-      box(0.05, 0.01, 0.08, body, 0, 0.05, -0.2)
-      box(0.006, 0.04, 0.07, body, -0.022, 0.075, -0.2)
-      box(0.006, 0.04, 0.07, body, 0.022, 0.075, -0.2)
-      box(0.05, 0.008, 0.07, body, 0, 0.099, -0.2)
-      adsY = 0.075
-      muzzleZ = -0.5
-      break
-    case 'ar47': {
-      const rifle = buildDetailedRifle({ suppressor: true, holo: true })
-      g.add(rifle.group)
-      owned.push({ dispose: rifle.dispose })
-      muzzleObj = rifle.muzzle
-      ejectObj = rifle.ejection
-      adsY = 0.085
-      break
-    }
-    case 'longarc':
-      box(0.06, 0.1, 0.54, body, 0, 0, -0.2)
-      cyl(0.018, 0.9, steel, 0, 0.012, -0.9)
-      box(0.052, 0.1, 0.3, steel, 0, -0.012, 0.18)
-      cyl(0.036, 0.3, accent, 0, 0.092, -0.22)
-      cyl(0.045, 0.06, body, 0, 0.092, -0.38)
-      cyl(0.045, 0.06, body, 0, 0.092, -0.06)
-      box(0.04, 0.08, 0.05, steel, 0, -0.1, -0.12, 0.18)
-      muzzleZ = -1.38
-      break
-  }
+  // Sleek temporary placeholder shown for the ~100ms while the Meshy GLB streams in
+  const placeholder = new THREE.Group()
+  const bodyMat = new THREE.MeshStandardMaterial({ color: '#18222f', metalness: 0.85, roughness: 0.3 })
+  const glowMat = new THREE.MeshBasicMaterial({ color: def.ammoColor, toneMapped: false })
+  const pGeo = new THREE.BoxGeometry(0.06, 0.09, 0.44)
+  const gGeo = new THREE.BoxGeometry(0.066, 0.018, 0.36)
+  owned.push(bodyMat, glowMat, pGeo, gGeo)
+  const pMesh = new THREE.Mesh(pGeo, bodyMat)
+  pMesh.position.set(0, 0, -0.22)
+  const gMesh = new THREE.Mesh(gGeo, glowMat)
+  gMesh.position.set(0, 0.048, -0.22)
+  placeholder.add(pMesh, gMesh)
+  g.add(placeholder)
 
-  // Forearms
-  const rArm = box(0.075, 0.075, 0.5, sleeve, 0.07, -0.12, 0.28, 0.35)
-  rArm.rotation.y = -0.18
-  box(0.07, 0.07, 0.1, glove, 0.04, -0.1, 0.02, 0.2)
-  const lArm = box(0.075, 0.075, 0.5, sleeve, -0.12, -0.16, -0.14, 0.12)
-  lArm.rotation.y = 0.5
-  box(0.07, 0.07, 0.1, glove, -0.04, -0.06, -0.3, 0.1)
+  // Subtle glowing elemental core light attached to the weapon
+  const coreLight = new THREE.PointLight(def.ammoColor, 0.65, 1.4, 2)
+  coreLight.position.set(0, 0.05, -0.28)
+  g.add(coreLight)
+
+  let disposed = false
+  void loadArmoryWeaponMesh(id)
+    .then((mesh) => {
+      if (disposed) return
+      placeholder.removeFromParent()
+      // Re-center around (0,0,0) so the Armory pedestal Y-offset never floats the FPS viewmodel into the crosshair
+      mesh.updateMatrixWorld(true)
+      const rawCenter = new THREE.Box3().setFromObject(mesh).getCenter(new THREE.Vector3())
+      mesh.position.sub(rawCenter)
+      const wrap = new THREE.Group()
+      wrap.add(mesh)
+      wrap.scale.setScalar(cfg.scale)
+      wrap.rotation.set(0, cfg.rotY, 0)
+      wrap.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2])
+      wrap.traverse((o) => {
+        o.frustumCulled = false
+        if (o instanceof THREE.Mesh) o.castShadow = false
+      })
+      g.add(wrap)
+    })
+    .catch((err) => console.error('[MeshyStrike] Failed to load viewmodel GLB:', id, err))
+
+  const muzzle = new THREE.Object3D()
+  muzzle.position.set(0, 0.02, cfg.muzzleZ)
+  g.add(muzzle)
+
+  const ejection = new THREE.Object3D()
+  ejection.position.set(0.05, 0.03, -0.14)
+  g.add(ejection)
 
   g.traverse((o) => {
     o.frustumCulled = false
     if (o instanceof THREE.Mesh) o.castShadow = false
   })
 
-  let muzzle = muzzleObj
-  if (!muzzle) {
-    muzzle = new THREE.Object3D()
-    muzzle.position.set(0, 0.015, muzzleZ)
-    g.add(muzzle)
+  return {
+    group: g,
+    muzzle,
+    ejection,
+    adsY: cfg.adsY,
+    setHeroPalette,
+    dispose: () => {
+      disposed = true
+      owned.forEach((o) => o.dispose())
+    },
   }
-  let ejection = ejectObj
-  if (!ejection) {
-    ejection = new THREE.Object3D()
-    ejection.position.set(0.04, 0.025, -0.12)
-    g.add(ejection)
-  }
-
-  return { group: g, muzzle, ejection, adsY, dispose: () => owned.forEach((o) => o.dispose()) }
 }

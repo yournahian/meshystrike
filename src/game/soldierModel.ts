@@ -10,28 +10,49 @@ import { loadArmoryWeaponMesh } from './weaponShowcase'
  * breathing idle with the rifle across the chest, a combat stance, or a T-pose.
  */
 export type SoldierPose = 'ready' | 'stance' | 'tpose'
-export type EmoteId = 'hiphop' | 'boom' | 'shake' | 'ymca' | 'victory' | 'wave'
+export type EmoteId = 'signature' | 'hiphop' | 'boom' | 'shake' | 'ymca' | 'victory' | 'wave'
 
 interface RawEmoteData {
   duration: number
   tracks: { name: string; times: number[]; values: number[] }[]
 }
 
-let emotesPromise: Promise<Record<EmoteId, THREE.AnimationClip>> | null = null
+let emotesPromise: Promise<Record<Exclude<EmoteId, 'signature'>, THREE.AnimationClip>> | null = null
+const rigBindCache = new Map<string, Promise<Map<string, { worldQ: THREE.Quaternion; parentWorldQ: THREE.Quaternion }>>>()
 
-function loadEmotes(): Promise<Record<EmoteId, THREE.AnimationClip>> {
+function getRigBind(rigPath: string): Promise<Map<string, { worldQ: THREE.Quaternion; parentWorldQ: THREE.Quaternion }>> {
+  let p = rigBindCache.get(rigPath)
+  if (!p) {
+    p = loadGltf(rigPath).then((gltf) => {
+      const map = new Map<string, { worldQ: THREE.Quaternion; parentWorldQ: THREE.Quaternion }>()
+      gltf.scene.updateMatrixWorld(true)
+      gltf.scene.traverse((o) => {
+        if (!o.name) return
+        const clean = o.name.replace(/:/g, '')
+        const worldQ = o.getWorldQuaternion(new THREE.Quaternion())
+        const parentWorldQ = o.parent ? o.parent.getWorldQuaternion(new THREE.Quaternion()) : new THREE.Quaternion()
+        map.set(clean, { worldQ, parentWorldQ })
+      })
+      return map
+    })
+    rigBindCache.set(rigPath, p)
+  }
+  return p
+}
+
+function loadEmotes(): Promise<Record<Exclude<EmoteId, 'signature'>, THREE.AnimationClip>> {
   if (!emotesPromise) {
     emotesPromise = fetch('/models/emotes.json')
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        return res.json() as Promise<Record<EmoteId, RawEmoteData>>
+        return res.json() as Promise<Record<Exclude<EmoteId, 'signature'>, RawEmoteData>>
       })
       .then((raw) => {
-        const clips = {} as Record<EmoteId, THREE.AnimationClip>
-        for (const [id, data] of Object.entries(raw) as [EmoteId, RawEmoteData][]) {
-          const tracks = data.tracks.map(
-            (t) => new THREE.QuaternionKeyframeTrack(t.name.replace(/:/g, ''), t.times, t.values),
-          )
+        const clips = {} as Record<Exclude<EmoteId, 'signature'>, THREE.AnimationClip>
+        for (const [id, data] of Object.entries(raw) as [Exclude<EmoteId, 'signature'>, RawEmoteData][]) {
+          const tracks = data.tracks
+            .filter((t) => !/toebase/i.test(t.name))
+            .map((t) => new THREE.QuaternionKeyframeTrack(t.name.replace(/:/g, ''), t.times, t.values))
           clips[id] = new THREE.AnimationClip(`emote_${id}`, data.duration, tracks)
         }
         return clips
@@ -46,7 +67,7 @@ function loadEmotes(): Promise<Record<EmoteId, THREE.AnimationClip>> {
 
 const gltfPromises = new Map<string, Promise<GLTF>>()
 const loadedGltfs = new Map<string, GLTF>()
-const DEFAULT_MODEL_PATH = '/models/sam-sealey.glb'
+const DEFAULT_MODEL_PATH = '/models/heroes/solarflare/idle.glb'
 let hostileMat: THREE.Material | null = null
 let outfitTint: string | null = null
 const friendlySoldiers = new Set<Soldier>()
@@ -130,6 +151,7 @@ export class Soldier {
   private holder = new THREE.Group()
   private bones = new Map<string, THREE.Object3D>()
   private bind = new Map<string, { q: THREE.Quaternion; p: THREE.Vector3 }>()
+  private bindWorld = new Map<string, { worldQ: THREE.Quaternion; parentWorldQ: THREE.Quaternion }>()
   private rest = new Map<string, THREE.Vector3>() // root-space rest positions
   private footQ = new Map<string, THREE.Quaternion>() // root-relative rest orientations
   private rifle: ReturnType<typeof buildDetailedRifle> | null = null
@@ -147,13 +169,26 @@ export class Soldier {
   private mixer: THREE.AnimationMixer | null = null
   private walkAction: THREE.AnimationAction | null = null
   private runAction: THREE.AnimationAction | null = null
+  private shootAction: THREE.AnimationAction | null = null
   private idleAction: THREE.AnimationAction | null = null
+  private signatureEmoteClip: THREE.AnimationClip | null = null
+  private currentLocomotion: 'idle' | 'walk' | 'run' | 'shoot' = 'idle'
   private emoteAction: THREE.AnimationAction | null = null
   private activeEmoteId: EmoteId | null = null
   private emoteRemaining = 0
   private clips: THREE.AnimationClip[]
+  private modelPath = DEFAULT_MODEL_PATH
   private mixamoHandR: THREE.Object3D | null = null
   private mixamoHandL: THREE.Object3D | null = null
+  private mixamoForeArmR: THREE.Object3D | null = null
+  private mixamoForeArmL: THREE.Object3D | null = null
+  private mixamoShoulderR: THREE.Object3D | null = null
+  private mixamoShoulderL: THREE.Object3D | null = null
+  private lobbyWeaponId: 'frostbite' | 'voltfang' | 'subzero' | 'voidcore' | 'prismarc' = 'frostbite'
+  private gripLocalPos = new THREE.Vector3(0, -0.06, -0.15)
+  private foreLocalPos = new THREE.Vector3(0, -0.04, 0.13)
+  private fingerChainsR: THREE.Object3D[][] = []
+  private fingerChainsL: THREE.Object3D[][] = []
   private toeLocks: { bone: THREE.Object3D; q: THREE.Quaternion }[] = []
   private faceLocks: { bone: THREE.Object3D; q: THREE.Quaternion }[] = []
   private hasProceduralRig = false
@@ -166,7 +201,8 @@ export class Soldier {
     return undefined
   }
 
-  constructor(gltf: GLTF, private opts: SoldierOptions = {}) {
+  constructor(gltf: GLTF, private opts: SoldierOptions = {}, modelPath = DEFAULT_MODEL_PATH) {
+    this.modelPath = modelPath
     this.clips = gltf.animations
     const model = clone(gltf.scene)
     this.holder.add(model)
@@ -209,9 +245,12 @@ export class Soldier {
 
     const rootQ = this.root.getWorldQuaternion(new THREE.Quaternion())
     this.bones.forEach((b, name) => {
+      const worldQ = b.getWorldQuaternion(new THREE.Quaternion())
+      const parentWorldQ = b.parent ? b.parent.getWorldQuaternion(new THREE.Quaternion()) : new THREE.Quaternion()
       this.bind.set(name, { q: b.quaternion.clone(), p: b.position.clone() })
+      this.bindWorld.set(name.replace(/:/g, ''), { worldQ, parentWorldQ })
       this.rest.set(name, this.root.worldToLocal(wp(b)))
-      this.footQ.set(name, rootQ.clone().invert().multiply(b.getWorldQuaternion(new THREE.Quaternion())))
+      this.footQ.set(name, rootQ.clone().invert().multiply(worldQ))
     })
     const lhBone = this.findBone(/left[-_: ]?hand$/i, /index|middle|ring|pinky|thumb|end/i)
     const lh = lhBone?.name ? this.rest.get(lhBone.name) : this.rest.get('LeftHand')
@@ -269,61 +308,130 @@ export class Soldier {
         if (fb) this.faceLocks.push({ bone: fb, q: fb.quaternion.clone() })
       }
 
-      // Cache animated Mixamo hand/palm bones so the rifle locks cleanly between both mocap hands
+      // Cache animated Mixamo arm/forearm/hand/palm chains for real 2-bone IK weapon holding
       this.mixamoHandR = this.findBone(/right[-_: ]?hand$/i, /index|middle|ring|pinky|thumb|end/i) ?? null
       this.mixamoHandL = this.findBone(/left[-_: ]?hand$/i, /index|middle|ring|pinky|thumb|end/i) ?? null
-      this.mixamoPalmR = this.findBone(/right[-_: ]?hand[-_: ]?middle1$/i) ?? null
-      this.mixamoPalmL = this.findBone(/left[-_: ]?hand[-_: ]?middle1$/i) ?? null
+      this.mixamoForeArmR = this.findBone(/right[-_: ]?fore[-_: ]?arm$/i) ?? null
+      this.mixamoForeArmL = this.findBone(/left[-_: ]?fore[-_: ]?arm$/i) ?? null
+      this.mixamoPalmR =
+        this.findBone(/right[-_: ]?hand[-_: ]?middle1$/i) ??
+        this.findBone(/right[-_: ]?hand[-_: ]?middle4$/i) ??
+        this.mixamoHandR?.children[0] ??
+        null
+      this.mixamoPalmL =
+        this.findBone(/left[-_: ]?hand[-_: ]?middle1$/i) ??
+        this.findBone(/left[-_: ]?hand[-_: ]?middle4$/i) ??
+        this.mixamoHandL?.children[0] ??
+        null
+      this.mixamoShoulderR = this.findBone(/right[-_: ]?arm$/i, /fore|hand/i) ?? null
+      this.mixamoShoulderL = this.findBone(/left[-_: ]?arm$/i, /fore|hand/i) ?? null
+      // Cache finger bone chains (Index, Middle, Ring, Pinky) so fingers curl tightly around weapon grips
+      for (const finger of ['index', 'middle', 'ring', 'pinky']) {
+        const rChain = [1, 2, 3].map((i) => this.findBone(new RegExp(`right[-_: ]?hand[-_: ]?${finger}${i}$`, 'i'))).filter(Boolean) as THREE.Object3D[]
+        const lChain = [1, 2, 3].map((i) => this.findBone(new RegExp(`left[-_: ]?hand[-_: ]?${finger}${i}$`, 'i'))).filter(Boolean) as THREE.Object3D[]
+        if (rChain.length >= 2) this.fingerChainsR.push(rChain)
+        if (lChain.length >= 2) this.fingerChainsL.push(lChain)
+      }
 
-      // Play the custom CS2 rifle-hold lobby idle mocap clip (filtering root drift, toe curl, and neck/head twist)
+      // Play the hero's idle animation clip and stream sibling Meshy locomotion + signature emote clips
       if (this.clips.length > 0) {
         this.mixer = new THREE.AnimationMixer(this.holder.children[0])
-        this.mixer.timeScale = 0.75
+        this.mixer.timeScale = 0.9
+        const cleanClip = (raw: THREE.AnimationClip, name: string) => {
+          const cleanTracks = raw.tracks.filter(
+            (tr) => !/hips\.position/i.test(tr.name) && !/toebase/i.test(tr.name),
+          )
+          return cleanTracks.length > 0 ? new THREE.AnimationClip(name, raw.duration, cleanTracks) : raw
+        }
         const rawClip = this.clips.find((c) => /idle|stand|breath|motion|anim/i.test(c.name)) ?? this.clips[0]
         if (rawClip) {
-          const cleanTracks = rawClip.tracks.filter(
-            (tr) =>
-              !/hips\.position/i.test(tr.name) &&
-              !/toebase/i.test(tr.name) &&
-              !/(neck|head)\.(quaternion|position|scale)/i.test(tr.name),
-          )
-          const clip = cleanTracks.length > 0 ? new THREE.AnimationClip(rawClip.name, rawClip.duration, cleanTracks) : rawClip
-          this.idleAction = this.mixer.clipAction(clip)
+          this.idleAction = this.mixer.clipAction(cleanClip(rawClip, 'idle'))
           this.idleAction.play()
           this.mixer.update(0)
         }
+        // Stream sibling walk, run, shoot, and signature emote clips for Meshy heroes
+        const heroMatch = this.modelPath.match(/^(\/models\/heroes\/[^/]+)\//)
+        if (heroMatch) {
+          const dir = heroMatch[1]
+          const loadSibling = (file: string, onClip: (clip: THREE.AnimationClip) => void) => {
+            void loadGltf(`${dir}/${file}`)
+              .then((g) => {
+                if (!this.mixer || !g.animations[0]) return
+                onClip(cleanClip(g.animations[0], file.replace('.glb', '')))
+              })
+              .catch(() => undefined)
+          }
+          loadSibling('walk.glb', (clip) => {
+            if (this.mixer) this.walkAction = this.mixer.clipAction(clip)
+          })
+          loadSibling('run.glb', (clip) => {
+            if (this.mixer) this.runAction = this.mixer.clipAction(clip)
+          })
+          loadSibling('shoot.glb', (clip) => {
+            if (this.mixer) this.shootAction = this.mixer.clipAction(clip)
+          })
+          loadSibling('emote.glb', (clip) => {
+            this.signatureEmoteClip = clip
+            if (this.activeEmoteId === 'signature') this.playEmote('signature')
+          })
+        }
       }
 
-      // Attach our real 3D textured AR-47 inside a pivot driven directly by both animated hands
-      if (this.mixamoHandR && this.mixamoHandL) {
-        void loadArmoryWeaponMesh('ar47')
+      // Attach this hero's signature Meshy 3D weapon in root-space locked to the right palm & chest facing direction
+      if (this.mixamoHandR) {
+        const lobbyWeapon = this.modelPath.includes('solarflare')
+          ? 'prismarc'
+          : this.modelPath.includes('phantom-veil')
+            ? 'voidcore'
+            : this.modelPath.includes('titan-volt')
+              ? 'subzero'
+              : this.modelPath.includes('aether-blade')
+                ? 'voltfang'
+                : 'frostbite'
+        this.lobbyWeaponId = lobbyWeapon
+        void loadArmoryWeaponMesh(lobbyWeapon)
           .then((gun) => {
             if (!this.root.parent && !this.holder.parent) return
-            // Exact AR-47 grip (rear palm) and handguard/foregrip (front palm) anchor points in gun local space
-            const gripLocal = new THREE.Vector3(0.4, 0.33, 0)
-            const foreLocal = new THREE.Vector3(-0.18, 0.4, 0)
-            const delta = foreLocal.clone().sub(gripLocal)
-            // Tilt gun around Z so the grip->foregrip line lies strictly along -X (aligning BOTH hands cleanly!)
-            const tiltZ = Math.atan2(delta.y, -delta.x)
-            const carryScale = 0.62
+            // Re-center gun around (0,0,0) so Armory pedestal Y-offset never floats the weapon
+            gun.updateMatrixWorld(true)
+            const rawBox = new THREE.Box3().setFromObject(gun)
+            const rawCenter = rawBox.getCenter(new THREE.Vector3())
+            const rawSize = rawBox.getSize(new THREE.Vector3())
+            gun.position.sub(rawCenter)
 
-            gun.scale.setScalar(carryScale)
-            gun.rotation.set(0, 0, tiltZ)
-            const rotatedGrip = gripLocal
-              .clone()
-              .multiplyScalar(carryScale)
-              .applyAxisAngle(new THREE.Vector3(0, 0, 1), tiltZ)
-            gun.position.copy(rotatedGrip).negate()
+            const centered = new THREE.Group()
+            centered.add(gun)
+
+            // Armory mesh: +X = barrel/tip, -X = stock/pommel, +Y = top.
+            // Rotate -PI/2 around Y so +Z = barrel/tip, +Y = top.
+            const cfg: Record<typeof lobbyWeapon, { scale: number; gripZ: number; gripY: number; foreZ: number; foreY: number }> = {
+              prismarc:  { scale: 0.56, gripZ: -0.15, gripY: -0.06, foreZ: 0.12, foreY: -0.04 },
+              voidcore:  { scale: 0.56, gripZ: -0.19, gripY: -0.07, foreZ: 0.11, foreY: -0.05 },
+              subzero:   { scale: 0.60, gripZ: -0.17, gripY: -0.09, foreZ: 0.14, foreY: -0.07 },
+              voltfang:  { scale: 0.80, gripZ: -0.36, gripY: 0.0,   foreZ: 0.0,  foreY: 0.0 },
+              frostbite: { scale: 0.58, gripZ: -0.15, gripY: -0.08, foreZ: 0.12, foreY: -0.05 },
+            }
+            const c = cfg[lobbyWeapon]
+            centered.scale.setScalar(c.scale)
+            centered.rotation.set(0, -Math.PI / 2, 0)
+            // For katana, shift so the hilt sits right at (0, 0, 0); for guns, keep receiver centered at (0, 0, 0)
+            if (lobbyWeapon === 'voltfang') {
+              centered.position.set(0, 0, rawSize.x * c.scale * 0.36)
+              this.gripLocalPos.set(0, 0, 0)
+            } else {
+              this.gripLocalPos.set(0, c.gripY, c.gripZ)
+              this.foreLocalPos.set(0, c.foreY, c.foreZ)
+            }
 
             const pivot = new THREE.Group()
-            pivot.add(gun)
-            pivot.visible = this.pose !== 'tpose'
+            pivot.add(centered)
+            pivot.visible = this.pose !== 'tpose' && !this.activeEmoteId
             this.root.add(pivot)
             this.weaponPivot = pivot
             this.handWeapon = gun
             this.applyMixamoPostFrame()
           })
-          .catch((err) => console.error('[ArcStrike] Failed to attach lobby rifle:', err))
+          .catch((err) => console.error('[MeshyStrike] Failed to attach lobby weapon:', err))
       }
       this.applyMixamoPostFrame()
     }
@@ -331,6 +439,65 @@ export class Soldier {
       friendlySoldiers.add(this)
       if (outfitTint) this.setOutfit(outfitTint)
     }
+  }
+
+  /** Swaps the custom Meshy 3D weapon held in the hero's hands (with 2-bone Arm IK grip). */
+  setEquippedWeapon(weaponId: 'frostbite' | 'voltfang' | 'subzero' | 'voidcore' | 'prismarc') {
+    if (!this.mixamoHandR || this.lobbyWeaponId === weaponId && this.weaponPivot) return
+    this.lobbyWeaponId = weaponId
+    void loadArmoryWeaponMesh(weaponId)
+      .then((gun) => {
+        if (!this.root.parent && !this.holder.parent) return
+        if (this.lobbyWeaponId !== weaponId) return
+        if (this.weaponPivot) {
+          this.root.remove(this.weaponPivot)
+          this.weaponPivot = null
+        }
+        gun.updateMatrixWorld(true)
+        const rawBox = new THREE.Box3().setFromObject(gun)
+        const rawCenter = rawBox.getCenter(new THREE.Vector3())
+        const rawSize = rawBox.getSize(new THREE.Vector3())
+        gun.position.sub(rawCenter)
+
+        const centered = new THREE.Group()
+        centered.add(gun)
+        const cfg: Record<typeof weaponId, { scale: number; gripZ: number; gripY: number; foreZ: number; foreY: number }> = {
+          prismarc:  { scale: 0.56, gripZ: -0.15, gripY: -0.06, foreZ: 0.12, foreY: -0.04 },
+          voidcore:  { scale: 0.56, gripZ: -0.19, gripY: -0.07, foreZ: 0.11, foreY: -0.05 },
+          subzero:   { scale: 0.60, gripZ: -0.17, gripY: -0.09, foreZ: 0.14, foreY: -0.07 },
+          voltfang:  { scale: 0.80, gripZ: -0.36, gripY: 0.0,   foreZ: 0.0,  foreY: 0.0 },
+          frostbite: { scale: 0.58, gripZ: -0.15, gripY: -0.08, foreZ: 0.12, foreY: -0.05 },
+        }
+        const c = cfg[weaponId]
+        centered.scale.setScalar(c.scale)
+        centered.rotation.set(0, -Math.PI / 2, 0)
+        if (weaponId === 'voltfang') {
+          centered.position.set(0, 0, rawSize.x * c.scale * 0.36)
+          this.gripLocalPos.set(0, 0, 0)
+        } else {
+          this.gripLocalPos.set(0, c.gripY, c.gripZ)
+          this.foreLocalPos.set(0, c.foreY, c.foreZ)
+        }
+        const pivot = new THREE.Group()
+        pivot.add(centered)
+        pivot.visible = this.pose !== 'tpose' && !this.activeEmoteId
+        this.root.add(pivot)
+        this.weaponPivot = pivot
+        this.handWeapon = gun
+        this.applyMixamoPostFrame()
+      })
+      .catch((err) => console.error('[MeshyStrike] Failed to swap held weapon:', err))
+  }
+
+  /** Returns the world-space barrel tip of the hero's held weapon for Third-Person tracers. */
+  getWeaponMuzzleWorld(out = new THREE.Vector3()): THREE.Vector3 {
+    if (this.weaponPivot) {
+      this.weaponPivot.updateMatrixWorld(true)
+      out.set(0, 0.02, 0.44).applyMatrix4(this.weaponPivot.matrixWorld)
+      return out
+    }
+    this.root.updateMatrixWorld(true)
+    return out.set(0.25, 1.38, 0.55).applyMatrix4(this.root.matrixWorld)
   }
 
   /** Multiplies the camo by `tint`, or restores it when null. */
@@ -359,33 +526,87 @@ export class Soldier {
     if (this.weaponPivot) this.weaponPivot.visible = pose !== 'tpose' && !this.activeEmoteId
   }
 
-  /** Plays a real mocap dance/emote clip on this Mixamo operator, hiding the rifle until finished. */
+  /** Retargets a Mixamo quaternion clip from `srcBind` T-pose convention onto `dstBind` T-pose convention. */
+  private retargetClip(
+    clip: THREE.AnimationClip,
+    srcBind: Map<string, { worldQ: THREE.Quaternion; parentWorldQ: THREE.Quaternion }>,
+    dstBind: Map<string, { worldQ: THREE.Quaternion; parentWorldQ: THREE.Quaternion }>,
+  ): THREE.AnimationClip {
+    const qPre = new THREE.Quaternion()
+    const qPost = new THREE.Quaternion()
+    const qSrc = new THREE.Quaternion()
+    const qDst = new THREE.Quaternion()
+    const tracks: THREE.KeyframeTrack[] = []
+    for (const tr of clip.tracks) {
+      if (!(tr instanceof THREE.QuaternionKeyframeTrack)) continue
+      const boneName = tr.name.replace(/\.quaternion$/, '').replace(/:/g, '')
+      const src = srcBind.get(boneName)
+      const dst = dstBind.get(boneName)
+      if (!dst) continue
+      if (!src) {
+        tracks.push(tr)
+        continue
+      }
+      // Exact world-space-invariant retarget: q_dst = (W_dst_p^-1 * W_src_p) * q_src * (W_src_b^-1 * W_dst_b)
+      qPre.copy(dst.parentWorldQ).invert().multiply(src.parentWorldQ)
+      qPost.copy(src.worldQ).invert().multiply(dst.worldQ)
+      const out = new Float32Array(tr.values.length)
+      for (let i = 0; i < tr.values.length; i += 4) {
+        qSrc.set(tr.values[i], tr.values[i + 1], tr.values[i + 2], tr.values[i + 3])
+        qDst.copy(qPre).multiply(qSrc).multiply(qPost).normalize()
+        out[i] = qDst.x
+        out[i + 1] = qDst.y
+        out[i + 2] = qDst.z
+        out[i + 3] = qDst.w
+      }
+      tracks.push(new THREE.QuaternionKeyframeTrack(`${boneName}.quaternion`, tr.times, out))
+    }
+    return new THREE.AnimationClip(`${clip.name}_retargeted`, clip.duration, tracks)
+  }
+
+  /** Plays a real mocap dance/emote clip on this Mixamo operator, hiding the weapon until finished. */
   playEmote(emoteId: EmoteId | null) {
     if (this.hasProceduralRig || !this.mixer || !this.idleAction) return
     if (!emoteId) {
       this.stopEmote()
       return
     }
+    const startClip = (clip: THREE.AnimationClip, id: EmoteId) => {
+      if (!this.mixer || !this.idleAction) return
+      const prev = this.emoteAction ?? this.idleAction
+      const next = this.mixer.clipAction(clip)
+      next.reset()
+      next.setLoop(THREE.LoopRepeat, Infinity)
+      next.setEffectiveWeight(1)
+      next.setEffectiveTimeScale(1)
+      next.play()
+      if (prev !== next) prev.crossFadeTo(next, 0.25, false)
+      this.emoteAction = next
+      this.activeEmoteId = id
+      this.emoteRemaining = Math.max(6, Math.min(12, clip.duration))
+      this.mixer.timeScale = 1.0
+      if (this.weaponPivot) this.weaponPivot.visible = false
+    }
+    if (emoteId === 'signature') {
+      this.activeEmoteId = 'signature'
+      if (this.signatureEmoteClip) startClip(this.signatureEmoteClip, 'signature')
+      return
+    }
     const targetId = emoteId
-    void loadEmotes()
-      .then((clips) => {
-        const clip = clips[targetId]
-        if (!clip || !this.mixer || !this.idleAction) return
-        const prev = this.emoteAction ?? this.idleAction
-        const next = this.mixer.clipAction(clip)
-        next.reset()
-        next.setLoop(THREE.LoopRepeat, Infinity)
-        next.setEffectiveWeight(1)
-        next.setEffectiveTimeScale(1)
-        next.play()
-        if (prev !== next) prev.crossFadeTo(next, 0.25, false)
-        this.emoteAction = next
-        this.activeEmoteId = targetId
-        this.emoteRemaining = Math.max(6, Math.min(12, clip.duration))
-        this.mixer.timeScale = 1.0
-        if (this.weaponPivot) this.weaponPivot.visible = false
+    const heroMatch = this.modelPath.match(/^(\/models\/heroes\/[^/]+)\//)
+    const dstRigPath = heroMatch ? `${heroMatch[1]}/rigged.glb` : null
+    void Promise.all([
+      loadEmotes(),
+      getRigBind('/models/heroes/phantom-veil/rigged.glb'),
+      dstRigPath ? getRigBind(dstRigPath) : Promise.resolve(this.bindWorld),
+    ])
+      .then(([clips, srcBind, dstBind]) => {
+        const raw = clips[targetId]
+        if (!raw) return
+        const clip = this.modelPath.includes('phantom-veil') ? raw : this.retargetClip(raw, srcBind, dstBind)
+        startClip(clip, targetId)
       })
-      .catch((err) => console.error('[ArcStrike] Failed to play emote:', err))
+      .catch((err) => console.error('[MeshyStrike] Failed to play emote:', err))
   }
 
   private stopEmote() {
@@ -413,51 +634,141 @@ export class Soldier {
     return this.root.localToWorld(new THREE.Vector3(x, y, z))
   }
 
+  /** Places the wrist behind `palmTarget` so the palm/fingers land squarely on the grip, aims the hand along `handAimTarget`, and curls fingers inward. */
+  private gripHand(
+    shoulder: THREE.Object3D,
+    foreArm: THREE.Object3D,
+    hand: THREE.Object3D,
+    palm: THREE.Object3D | null,
+    chains: THREE.Object3D[][],
+    palmTarget: THREE.Vector3,
+    elbowPole: THREE.Vector3,
+    curlTarget: THREE.Vector3,
+    handAimTarget?: THREE.Vector3,
+  ) {
+    foreArm.updateWorldMatrix(true, false)
+    const forePos = wp(foreArm)
+    const approach = palmTarget.clone().sub(forePos)
+    const wristTarget = palmTarget.clone()
+    if (approach.lengthSq() > 0.0004) {
+      wristTarget.addScaledVector(approach.normalize(), -0.065)
+    }
+    twoBone(shoulder, foreArm, hand, wristTarget, elbowPole)
+    if (palm) {
+      aimBone(hand, palm, handAimTarget ?? palmTarget)
+    }
+    // Geometrically curl each finger segment inward toward the weapon body so fingers wrap around the grip
+    for (const chain of chains) {
+      for (let i = 0; i < chain.length - 1; i++) {
+        const b = chain[i]
+        const next = chain[i + 1]
+        b.updateWorldMatrix(true, true)
+        const p0 = wp(b)
+        const fDir = wp(next).sub(p0)
+        const toGrip = curlTarget.clone().sub(p0)
+        if (fDir.lengthSq() < 1e-6 || toGrip.lengthSq() < 1e-6) continue
+        fDir.normalize()
+        toGrip.normalize()
+        const axis = new THREE.Vector3().crossVectors(fDir, toGrip)
+        if (axis.lengthSq() < 1e-5) continue
+        axis.normalize()
+        const angle = i === 0 ? 0.58 : 0.72
+        rotateWorld(b, axis, angle)
+      }
+    }
+  }
+
   private applyMixamoPostFrame() {
-    // 1. Keep boots flat on the ground (prevents toe curling on Bobbilee and all Mixamo rigs)
+    // Keep boots flat on the ground so toes never curl upward
     for (const lock of this.toeLocks) {
       lock.bone.quaternion.copy(lock.q)
       lock.bone.updateWorldMatrix(false, true)
     }
 
-    // 1b. Keep neck & head straight in bind pose during rifle idle so mocap twist never squishes the face or jaw
-    if (!this.activeEmoteId) {
-      for (const lock of this.faceLocks) {
-        lock.bone.quaternion.copy(lock.q)
-        lock.bone.updateWorldMatrix(false, true)
-      }
-    }
+    if (!this.weaponPivot || !this.mixamoHandR || !this.mixamoShoulderR || !this.mixamoShoulderL) return
+    this.weaponPivot.visible = this.pose !== 'tpose' && !this.activeEmoteId
+    if (!this.weaponPivot.visible) return
 
-    // 2. Align AR-47 directly between the animated right palm (pistol grip) and left palm (handguard)
-    if (!this.weaponPivot || !this.weaponPivot.visible || !this.mixamoHandR || !this.mixamoHandL) return
     this.root.updateMatrixWorld(true)
+    const pR = this.root.worldToLocal(wp(this.mixamoShoulderR))
+    const pL = this.root.worldToLocal(wp(this.mixamoShoulderL))
+    const chestCenter = pR.clone().add(pL).multiplyScalar(0.5)
 
-    const palmPos = (hand: THREE.Object3D, mid: THREE.Object3D | null) => {
-      const h = this.root.worldToLocal(wp(hand))
-      if (!mid) return h
-      const m = this.root.worldToLocal(wp(mid))
-      return h.lerp(m, 0.55)
+    // Hero anatomical horizontal basis in root space
+    const up = new THREE.Vector3(0, 1, 0)
+    const rightAxis = pR.clone().sub(pL)
+    rightAxis.y = 0
+    if (rightAxis.lengthSq() < 0.001) rightAxis.set(-1, 0, 0)
+    else rightAxis.normalize()
+    const leftAxis = rightAxis.clone().negate()
+    const forwardAxis = new THREE.Vector3().crossVectors(up, rightAxis).normalize()
+
+    const rootQ = this.root.getWorldQuaternion(new THREE.Quaternion())
+    const toWorldDir = (v: THREE.Vector3) => v.clone().applyQuaternion(rootQ)
+
+    if (this.lobbyWeaponId === 'voltfang') {
+      // One-handed heroic sword-ready stance: right arm bent forward-right, closed fist gripping the hilt
+      this.weaponPivot.position
+        .copy(chestCenter)
+        .addScaledVector(forwardAxis, 0.28)
+        .addScaledVector(rightAxis, 0.22)
+        .addScaledVector(up, -0.32)
+      const bladeDir = forwardAxis.clone().multiplyScalar(0.75).addScaledVector(rightAxis, 0.30).addScaledVector(up, -0.58).normalize()
+      const bladeRight = new THREE.Vector3().crossVectors(up, bladeDir).normalize()
+      const bladeUp = new THREE.Vector3().crossVectors(bladeDir, bladeRight).normalize()
+      this.weaponPivot.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(bladeRight, bladeUp, bladeDir))
+      this.weaponPivot.updateMatrixWorld(true)
+
+      if (this.mixamoForeArmR) {
+        const hiltWorld = this.weaponPivot.localToWorld(this.gripLocalPos.clone())
+        const bladeCenterWorld = this.weaponPivot.localToWorld(new THREE.Vector3(0, 0, 0.08))
+        const elbowPoleR = toWorldDir(rightAxis.clone().multiplyScalar(0.7).addScaledVector(up, -0.6).addScaledVector(forwardAxis, -0.25))
+        this.gripHand(this.mixamoShoulderR, this.mixamoForeArmR, this.mixamoHandR, this.mixamoPalmR, this.fingerChainsR, hiltWorld, elbowPoleR, bladeCenterWorld)
+      }
+      return
     }
 
-    const pR = palmPos(this.mixamoHandR, this.mixamoPalmR)
-    const pL = palmPos(this.mixamoHandL, this.mixamoPalmL)
-    // In this mocap stance, left hand is the rear grip hand and right hand is the forward support hand
-    const barrelDir = pR.clone().sub(pL)
-    if (barrelDir.lengthSq() < 0.0004) return
-    barrelDir.normalize()
+    // Two-handed tactical chest-ready stance for all 4 guns (CS2 / Valorant style)
+    const isHeavy = this.lobbyWeaponId === 'subzero' || this.lobbyWeaponId === 'voidcore'
+    this.weaponPivot.position
+      .copy(chestCenter)
+      .addScaledVector(forwardAxis, isHeavy ? 0.29 : 0.26)
+      .addScaledVector(rightAxis, 0.03)
+      .addScaledVector(up, isHeavy ? -0.23 : -0.20)
 
-    // Gun local axes: -X = barrel/suppressor (pointing forward), +X = stock (tucked back), +Y = optic/up
-    const xAxis = barrelDir.clone().negate()
-    const upHint = new THREE.Vector3(0, 1, 0)
-    const zAxis = new THREE.Vector3().crossVectors(xAxis, upHint)
-    if (zAxis.lengthSq() < 0.0001) zAxis.set(0, 0, -1)
-    else zAxis.normalize()
-    const yAxis = new THREE.Vector3().crossVectors(zAxis, xAxis).normalize()
-
-    const basis = new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis)
-    this.weaponPivot.position.copy(pL)
-    this.weaponPivot.quaternion.setFromRotationMatrix(basis)
+    // Angle barrel forward-left across the chest and slightly downward (low-ready)
+    const gunFwd = forwardAxis.clone().multiplyScalar(0.74).addScaledVector(leftAxis, 0.65).addScaledVector(up, -0.14).normalize()
+    const gunRight = new THREE.Vector3().crossVectors(up, gunFwd).normalize()
+    const gunUp = new THREE.Vector3().crossVectors(gunFwd, gunRight).normalize()
+    this.weaponPivot.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(gunRight, gunUp, gunFwd))
     this.weaponPivot.updateMatrixWorld(true)
+
+    const receiverWorld = this.weaponPivot.localToWorld(new THREE.Vector3(0, 0.04, 0))
+    // Drive BOTH arms with wrist-to-palm offset + palm aim + inward finger curl!
+    if (this.mixamoForeArmR) {
+      const gripWorld = this.weaponPivot.localToWorld(this.gripLocalPos.clone())
+      const poleR = toWorldDir(rightAxis.clone().multiplyScalar(0.75).addScaledVector(up, -0.65).addScaledVector(forwardAxis, -0.2))
+      this.gripHand(this.mixamoShoulderR, this.mixamoForeArmR, this.mixamoHandR, this.mixamoPalmR, this.fingerChainsR, gripWorld, poleR, receiverWorld)
+    }
+    if (this.mixamoForeArmL && this.mixamoHandL) {
+      const foreWorld = this.weaponPivot.localToWorld(this.foreLocalPos.clone())
+      // Aim the support hand forward-up along the underside of the barrel so it cradles cleanly under the gun (never hanging downward!)
+      const supportAimWorld = this.weaponPivot.localToWorld(
+        new THREE.Vector3(0, this.foreLocalPos.y + 0.05, this.foreLocalPos.z + 0.16),
+      )
+      const poleL = toWorldDir(leftAxis.clone().multiplyScalar(0.75).addScaledVector(up, -0.65).addScaledVector(forwardAxis, -0.15))
+      this.gripHand(
+        this.mixamoShoulderL,
+        this.mixamoForeArmL,
+        this.mixamoHandL,
+        this.mixamoPalmL,
+        this.fingerChainsL,
+        foreWorld,
+        poleL,
+        receiverWorld,
+        supportAimWorld,
+      )
+    }
   }
 
   update(t: number) {
@@ -601,9 +912,28 @@ export class Soldier {
    */
   animateBot(dt: number, s: { moving: boolean; speed: number; alert: number; headYaw: number }) {
     if (!this.hasProceduralRig) {
-      // Keep Mixamo operators in their CS2 rifle-hold stance at all times (never reset to T-pose when stopping!)
+      // Dynamically crossfade between Meshy Idle, Walk, Run, and Run & Shoot clips so every limb moves fluidly!
       if (this.mixer && this.idleAction) {
-        this.mixer.timeScale = s.moving ? 1.15 : 0.75
+        let want: 'idle' | 'walk' | 'run' | 'shoot' = 'idle'
+        if (s.moving) {
+          if (s.alert > 0.55 && this.shootAction) want = 'shoot'
+          else if (s.speed > 3.2 && this.runAction) want = 'run'
+          else if (this.walkAction) want = 'walk'
+        } else if (s.alert > 0.7 && this.shootAction) {
+          want = 'shoot'
+        }
+        if (want !== this.currentLocomotion) {
+          const actionFor = (k: typeof want) =>
+            k === 'shoot' ? this.shootAction : k === 'run' ? this.runAction : k === 'walk' ? this.walkAction : this.idleAction
+          const prev = actionFor(this.currentLocomotion) ?? this.idleAction
+          const next = actionFor(want) ?? this.idleAction
+          if (next && prev !== next) {
+            next.reset().setEffectiveWeight(1).play()
+            prev.crossFadeTo(next, 0.2, false)
+          }
+          this.currentLocomotion = want
+        }
+        this.mixer.timeScale = s.moving ? THREE.MathUtils.clamp(s.speed / 3.2, 0.85, 1.45) : 0.9
         this.mixer.update(dt)
       }
       this.applyMixamoPostFrame()
@@ -690,11 +1020,11 @@ export function preloadSoldier(modelPath = DEFAULT_MODEL_PATH) {
 /** Builds a soldier immediately from the already-loaded model, or null if it has not loaded yet. */
 export function createSoldierSync(opts: SoldierOptions, modelPath = DEFAULT_MODEL_PATH): Soldier | null {
   const g = loadedGltfs.get(modelPath)
-  return g ? new Soldier(g, opts) : null
+  return g ? new Soldier(g, opts, modelPath) : null
 }
 
 export async function loadSoldier(modelPath = DEFAULT_MODEL_PATH, opts: SoldierOptions = {}): Promise<Soldier> {
-  return new Soldier(await loadGltf(modelPath), opts)
+  return new Soldier(await loadGltf(modelPath), opts, modelPath)
 }
 
 /**

@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { groundHeight, resolveCircle, type AABB } from './collision'
+import { groundHeight, resolveCircle, type AABB, type JumpPad } from './collision'
 
 export const EYE_HEIGHT = 1.65
 const CROUCH_EYE_HEIGHT = 1.12
@@ -15,6 +15,12 @@ export interface PlayerFrame {
   skid: boolean
   /** Landing impact speed, or 0 when the player did not land this frame. */
   landed: number
+  /** True on the frame the player jumps off the ground. */
+  jumped: boolean
+  /** True on the frame a jump pad launches the player upward. */
+  launched: boolean
+  /** True on the frame the jetpack double-jump boost fires. */
+  jetpackFired: boolean
 }
 
 /** First-person movement, look and recoil. Input state only; actions live in the engine. */
@@ -38,6 +44,11 @@ export class PlayerController {
   private shakeYaw = 0
   private shakePitch = 0
   private shakeRoll = 0
+  private padCooldown = 0
+  jetpackCd = 0
+  /** Remaining seconds of +8° FOV boost during jetpack or jump pad launch. */
+  boostFovTimer = 0
+  private spaceWasDown = false
 
   constructor(private camera: THREE.PerspectiveCamera) {}
 
@@ -61,18 +72,26 @@ export class PlayerController {
     this.pitch = Math.min(1.48, this.pitch + amount * 0.55)
   }
 
+  /** Exact first-person eye position (1.65m). */
   eye(out = new THREE.Vector3()): THREE.Vector3 {
-    return out.set(this.pos.x, this.pos.y + EYE_HEIGHT, this.pos.z)
+    return out.set(this.pos.x, this.pos.y + this.eyeH, this.pos.z)
   }
 
-  /** Returns true when a footstep should play. */
-  update(dt: number, colliders: AABB[], canMove: boolean): PlayerFrame {
+  /** Returns movement events for this frame. */
+  update(
+    dt: number,
+    colliders: AABB[],
+    canMove: boolean,
+    walkableMeshes?: THREE.Object3D[],
+    jumpPads?: JumpPad[],
+    speedMul = 1,
+  ): PlayerFrame {
     const fwd = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0)
     const side = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0)
     this.crouching = canMove && (this.keys.has('ControlLeft') || this.keys.has('ControlRight') || this.keys.has('KeyC'))
     const targetEye = this.crouching ? CROUCH_EYE_HEIGHT : EYE_HEIGHT
     this.eyeH += (targetEye - this.eyeH) * Math.min(1, 14 * dt)
-    const maxSpeed = this.crouching ? CROUCH_WALK : WALK
+    const maxSpeed = (this.crouching ? CROUCH_WALK : WALK) * speedMul
     let wx = 0
     let wz = 0
     if (canMove && (fwd || side)) {
@@ -112,27 +131,58 @@ export class PlayerController {
       this.vel.z += (wz - this.vel.z) * k
     }
 
-    if (canMove && this.onGround && this.keys.has('Space')) {
+    if (this.padCooldown > 0) this.padCooldown -= dt
+    if (this.jetpackCd > 0) this.jetpackCd = Math.max(0, this.jetpackCd - dt)
+    if (this.boostFovTimer > 0) this.boostFovTimer = Math.max(0, this.boostFovTimer - dt)
+    const spaceDown = this.keys.has('Space')
+    const spaceEdge = spaceDown && !this.spaceWasDown
+    this.spaceWasDown = spaceDown
+
+    let jumped = false
+    let launched = false
+    let jetpackFired = false
+    if (canMove && this.onGround && spaceDown) {
       this.vel.y = JUMP
       this.onGround = false
+      jumped = true
+    } else if (canMove && !this.onGround && spaceEdge && this.jetpackCd <= 0) {
+      // Double-tap Space in mid-air activates Boost Jetpack (5s cooldown, +8° FOV boost)
+      this.vel.y = 11.5
+      this.jetpackCd = 5.0
+      this.boostFovTimer = 0.75
+      jetpackFired = true
+    }
+    if (canMove && jumpPads && this.padCooldown <= 0) {
+      for (const pad of jumpPads) {
+        const dx = this.pos.x - pad.pos.x
+        const dz = this.pos.z - pad.pos.z
+        if (dx * dx + dz * dz <= pad.radius * pad.radius && Math.abs(this.pos.y - pad.pos.y) < 1.3) {
+          this.vel.y = pad.launchY
+          this.onGround = false
+          this.padCooldown = 0.45
+          this.boostFovTimer = 0.85
+          launched = true
+          break
+        }
+      }
     }
     this.vel.y -= GRAVITY * dt
 
     this.pos.x += this.vel.x * dt
     this.pos.z += this.vel.z * dt
     resolveCircle(this.pos, RADIUS, this.pos.y, colliders)
-    this.pos.x = Math.max(-31.2, Math.min(31.2, this.pos.x))
-    this.pos.z = Math.max(-31.2, Math.min(31.2, this.pos.z))
+    this.pos.x = Math.max(-46.5, Math.min(48.5, this.pos.x))
+    this.pos.z = Math.max(-40.5, Math.min(38.5, this.pos.z))
 
     const wasAir = !this.onGround
     const fallSpeed = -this.vel.y
     this.pos.y += this.vel.y * dt
-    const g = groundHeight(this.pos.x, this.pos.z, RADIUS * 0.8, this.pos.y, colliders)
+    const g = groundHeight(this.pos.x, this.pos.z, RADIUS * 0.8, this.pos.y, colliders, walkableMeshes)
     if (this.pos.y <= g && this.vel.y <= 0) {
       this.pos.y = g
       this.vel.y = 0
       this.onGround = true
-    } else if (this.pos.y > g + 0.02) {
+    } else if (this.pos.y > g + 0.04) {
       this.onGround = false
     }
 
@@ -142,7 +192,10 @@ export class PlayerController {
     this.pitch -= rec * 0.55
 
     const landed = wasAir && this.onGround && fallSpeed > 2 ? fallSpeed : 0
-    if (landed) this.dip = Math.min(0.12, landed * 0.014)
+    if (landed) {
+      this.dip = Math.min(0.14, landed * 0.015)
+      this.shake(0, -Math.min(0.025, landed * 0.0022), (Math.random() - 0.5) * 0.01)
+    }
     this.dip *= Math.exp(-9 * dt)
     const decay = Math.exp(-13 * dt)
     this.shakeYaw *= decay
@@ -161,7 +214,7 @@ export class PlayerController {
       }
     }
     this.applyCamera()
-    return { step, skid: opposing && prevSpeed > 3 && this.onGround, landed }
+    return { step, skid: opposing && prevSpeed > 3 && this.onGround, landed, jumped, launched, jetpackFired }
   }
 
   get bobPhase() {
@@ -178,7 +231,10 @@ export class PlayerController {
 
   applyCamera() {
     const bobY = this.onGround && this.speed > 1 ? Math.sin(this.bob * 2) * 0.025 * (this.speed / WALK) : 0
+    const pitch = this.pitch + this.shakePitch
+    const yaw = this.yaw + this.shakeYaw
+    const roll = -this.lean * 0.032 * this.rollScale + this.shakeRoll
     this.camera.position.set(this.pos.x, this.pos.y + this.eyeH + bobY - this.dip, this.pos.z)
-    this.camera.rotation.set(this.pitch + this.shakePitch, this.yaw + this.shakeYaw, -this.lean * 0.035 * this.rollScale + this.shakeRoll, 'YXZ')
+    this.camera.rotation.set(pitch, yaw, roll, 'YXZ')
   }
 }

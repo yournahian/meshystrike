@@ -3,21 +3,21 @@
 @tailwind utilities;
 
 :root {
-  --bg: #0d1b2f;
-  --bg-gradient: linear-gradient(180deg, #0d1b2f 0%, #0d1b2f 58%, #122d45 100%);
-  --surface: rgba(255, 255, 255, 0.07);
-  --surface-strong: rgba(255, 255, 255, 0.11);
-  --surface-muted: #1f2f44;
-  --ink: #f9faf3;
-  --ink-2: #e3ecf9;
-  --muted: #cbd5e1;
-  --subtle: #94a3b8;
-  --border: rgba(255, 255, 255, 0.12);
-  --border-strong: rgba(203, 219, 242, 0.55);
-  --accent: #acc6e9;
-  --accent-hover: #cbdbf2;
-  --success: #8dd89f;
-  --danger: #e86d7a;
+  --bg: #0f1923;
+  --bg-gradient: linear-gradient(180deg, #0f1923 0%, #0f1923 58%, #13202e 100%);
+  --surface: rgba(15, 25, 35, 0.82);
+  --surface-strong: rgba(24, 37, 52, 0.92);
+  --surface-muted: #162230;
+  --ink: #ece8e1;
+  --ink-2: #d8d4cc;
+  --muted: #9aa7b4;
+  --subtle: #788796;
+  --border: rgba(236, 232, 225, 0.14);
+  --border-strong: rgba(236, 232, 225, 0.35);
+  --accent: #ff4655;
+  --accent-hover: #ff5b69;
+  --success: #39ff88;
+  --danger: #ff4655;
 }
 
 * {
@@ -34,8 +34,11 @@ body {
 }
 
 .display {
-  font-family: 'Space Grotesk', sans-serif;
-  letter-spacing: -0.03em;
+  font-family: 'Barlow Condensed', 'Space Grotesk', sans-serif;
+  letter-spacing: 0.02em;
+}
+.esports-ui {
+  font-family: 'Rajdhani', 'DM Sans', sans-serif;
 }
 .mono {
   font-family: 'JetBrains Mono', Menlo, monospace;
