@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AccountModal } from '@/components/AccountModal'
 import { AuthScreen } from '@/components/AuthScreen'
+import { BootLoadingScreen } from '@/components/BootLoadingScreen'
 import { Gallery } from '@/components/Gallery'
 import { GameCanvas } from '@/components/GameCanvas'
 import { Hud } from '@/components/Hud'
@@ -23,7 +24,7 @@ import { recordBotMatch, recordOnlineMatch } from '@/lib/profile'
 import { loadCallsign, loadSavedWeapon, saveWeapon, toEngineQuality, useSettings } from '@/lib/settings'
 import { NetClient } from '@/net/client'
 
-type Screen = 'auth' | 'lobby' | 'loading' | 'game' | 'result'
+type Screen = 'boot' | 'auth' | 'lobby' | 'loading' | 'game' | 'result'
 
 export default function App() {
   const account = useAccount()
@@ -32,7 +33,7 @@ export default function App() {
   const [engine, setEngine] = useState<ArcStrikeEngine | null>(null)
   const [quality, setQuality] = useState<Quality>(() => toEngineQuality(settings.graphicsQuality))
   const [callsign, setCallsign] = useState<string>(() => loadCallsign() || 'PROTOCOL')
-  const [screen, setScreen] = useState<Screen>('auth')
+  const [screen, setScreen] = useState<Screen>('boot')
   const [snap, setSnap] = useState<Snapshot | null>(null)
   const [report, setReport] = useState<MatchReport | null>(null)
   const [lastCredits, setLastCredits] = useState(0)
@@ -183,7 +184,20 @@ export default function App() {
     setScreen('loading')
   }, [])
 
-  const warmupMatch = useCallback(() => (engine ? engine.warmup() : Promise.resolve()), [engine])
+  const engineRef = useRef<ArcStrikeEngine | null>(null)
+  useEffect(() => {
+    engineRef.current = engine
+  }, [engine])
+
+  const warmupMatch = useCallback(async () => {
+    // Wait briefly if GameCanvas is still mounting on frame 1
+    let waited = 0
+    while (!engineRef.current && waited < 3000) {
+      await new Promise((r) => window.setTimeout(r, 50))
+      waited += 50
+    }
+    if (engineRef.current) await engineRef.current.warmup()
+  }, [])
 
   const finishLoadingIntoMatch = useCallback(() => {
     setScreen('game')
@@ -263,6 +277,13 @@ export default function App() {
           emote={screen === 'lobby' ? emote : undefined}
           watermark={stageWatermark}
           align={stageAlign}
+        />
+      )}
+
+      {screen === 'boot' && (
+        <BootLoadingScreen
+          onWarmup={warmupMatch}
+          onReady={() => setScreen('auth')}
         />
       )}
 
