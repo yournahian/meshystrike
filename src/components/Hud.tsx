@@ -25,51 +25,104 @@ function Bar({ value, max = 100, color }: { value: number; max?: number; color: 
   )
 }
 
-/** Sharp Valorant-style Tech Outpost minimap radar. */
+/** Sharp Valorant/CODM-style player-centered rotating tactical radar (UP = where you are looking). */
 function Minimap({ snap, compact = false }: { snap: Snapshot; compact?: boolean }) {
-  // Tech Outpost bounds: X in [-48, 50], Z in [-42, 40]
-  const toX = (x: number) => ((x + 48) / 98) * 100
-  const toY = (z: number) => ((z + 42) / 82) * 100
-  const px = toX(snap.playerX)
-  const py = toY(snap.playerZ)
-  const deg = (-snap.playerYaw * 180) / Math.PI
+  // Player forward & right vectors in world XZ plane (matches PlayerController)
+  const fx = -Math.sin(snap.playerYaw)
+  const fz = -Math.cos(snap.playerYaw)
+  const rx = Math.cos(snap.playerYaw)
+  const rz = -Math.sin(snap.playerYaw)
+  const range = 44 // meters from center to radar edge
+
+  const project = (wx: number, wz: number) => {
+    const dx = wx - snap.playerX
+    const dz = wz - snap.playerZ
+    const fwd = dx * fx + dz * fz
+    const right = dx * rx + dz * rz
+    return {
+      u: Math.max(5, Math.min(95, 50 + (right / range) * 45)),
+      v: Math.max(5, Math.min(95, 50 - (fwd / range) * 45)),
+    }
+  }
+
+  // Project arena corners ([-44, 44] x [-36, 36]) for rotating tactical map outline
+  const corners = [
+    project(-44, -36),
+    project(44, -36),
+    project(44, 36),
+    project(-44, 36),
+  ]
+  const arenaPoly = corners.map((c) => `${c.u.toFixed(1)},${c.v.toFixed(1)}`).join(' ')
+  const blueBase = project(-36, 0)
+  const redBase = project(36, 0)
+  const midPoint = project(0, 0)
 
   return (
     <div
-      className={`relative border border-[#ECE8E1]/20 bg-[#0F1923]/88 backdrop-blur-sm ${
-        compact ? 'h-[72px] w-[96px]' : 'h-[112px] w-[144px]'
+      className={`relative overflow-hidden border border-[#ECE8E1]/25 bg-[#0F1923]/90 backdrop-blur-sm ${
+        compact ? 'h-[82px] w-[82px]' : 'h-[124px] w-[124px]'
       }`}
     >
-      {/* Subtle tactical grid + team spawn zones */}
-      <div className="absolute inset-y-2 left-1 w-[18%] border border-[#38bdf8]/40 bg-[#38bdf8]/12" />
-      <div className="absolute inset-y-2 right-1 w-[18%] border border-[#FF4655]/40 bg-[#FF4655]/12" />
-      <div className="absolute left-1/2 top-1/2 h-8 w-8 -translate-x-1/2 -translate-y-1/2 border border-[#ECE8E1]/15" />
+      {/* Subtle tactical range rings + forward FOV cone + rotating arena outline */}
+      <svg viewBox="0 0 100 100" className="pointer-events-none absolute inset-0 h-full w-full">
+        {/* Forward FOV cone (always pointing UP) */}
+        <polygon points="50,50 26,6 74,6" fill="rgba(236,232,225,0.08)" />
+        {/* Range rings */}
+        <circle cx="50" cy="50" r="24" fill="none" stroke="rgba(236,232,225,0.10)" strokeWidth="0.7" />
+        <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(236,232,225,0.10)" strokeWidth="0.7" />
+        {/* Rotating arena perimeter */}
+        <polygon points={arenaPoly} fill="rgba(236,232,225,0.04)" stroke="rgba(236,232,225,0.22)" strokeWidth="0.9" />
+        {/* Mid courtyard marker */}
+        <rect
+          x={midPoint.u - 3.5}
+          y={midPoint.v - 3.5}
+          width="7"
+          height="7"
+          fill="none"
+          stroke="rgba(236,232,225,0.28)"
+          strokeWidth="0.8"
+        />
+      </svg>
 
-      {/* Pickups, Supply Pod, Radar & Revealed Enemies */}
-      {snap.minimap.map((e, idx) => (
-        <span
-          key={idx}
-          className="absolute -translate-x-1/2 -translate-y-1/2"
-          style={{ left: `${toX(e.x)}%`, top: `${toY(e.z)}%` }}
-        >
-          {e.kind === 'ally' && <span className="block h-2 w-2 rounded-full bg-[#00E5FF] shadow-[0_0_5px_#00E5FF]" />}
-          {e.kind === 'enemy' && <span className="block h-2 w-2 rounded-full bg-[#FF4655] shadow-[0_0_6px_#FF4655]" />}
-          {e.kind === 'pod' && <span className="block h-2.5 w-2.5 border border-[#ffd35c] bg-[#ffd35c]/70" />}
-          {e.kind === 'medkit' && <span className="block h-1.5 w-1.5 bg-[#39ff88]/80" />}
-          {e.kind === 'radar' && <span className="block h-2 w-2 border border-[#38e8ff]" />}
-        </span>
-      ))}
-
-      {/* Player directional arrow */}
-      <div
-        className="absolute -translate-x-1/2 -translate-y-1/2"
-        style={{ left: `${px}%`, top: `${py}%`, transform: `translate(-50%, -50%) rotate(${deg}deg)` }}
+      {/* Blue & Red Spawn base markers */}
+      <span
+        className="mono pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 border border-[#38bdf8]/60 bg-[#38bdf8]/20 px-0.5 text-[7px] font-bold leading-none text-[#38bdf8]"
+        style={{ left: `${blueBase.u}%`, top: `${blueBase.v}%` }}
       >
-        <div className="h-0 w-0 border-b-[8px] border-l-[4px] border-r-[4px] border-b-[#ECE8E1] border-l-transparent border-r-transparent" />
+        B
+      </span>
+      <span
+        className="mono pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 border border-[#FF4655]/60 bg-[#FF4655]/20 px-0.5 text-[7px] font-bold leading-none text-[#FF4655]"
+        style={{ left: `${redBase.u}%`, top: `${redBase.v}%` }}
+      >
+        R
+      </span>
+
+      {/* Pickups, Supply Pod, Radar, Allies & Revealed Enemies */}
+      {snap.minimap.map((e, idx) => {
+        const p = project(e.x, e.z)
+        return (
+          <span
+            key={idx}
+            className="absolute -translate-x-1/2 -translate-y-1/2"
+            style={{ left: `${p.u}%`, top: `${p.v}%` }}
+          >
+            {e.kind === 'ally' && <span className="block h-2 w-2 rounded-full bg-[#00E5FF] shadow-[0_0_5px_#00E5FF]" />}
+            {e.kind === 'enemy' && <span className="block h-2 w-2 rounded-full bg-[#FF4655] shadow-[0_0_6px_#FF4655]" />}
+            {e.kind === 'pod' && <span className="block h-2 w-2 border border-[#ffd35c] bg-[#ffd35c]/75" />}
+            {e.kind === 'medkit' && <span className="block h-1.5 w-1.5 bg-[#39ff88]/85" />}
+            {e.kind === 'radar' && <span className="block h-2 w-2 border border-[#38e8ff]" />}
+          </span>
+        )
+      })}
+
+      {/* Player directional arrow fixed at center pointing straight UP */}
+      <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
+        <div className="h-0 w-0 border-b-[8px] border-l-[4.5px] border-r-[4.5px] border-b-[#ECE8E1] border-l-transparent border-r-transparent drop-shadow-[0_0_3px_rgba(0,0,0,0.9)]" />
       </div>
 
-      <div className="mono absolute bottom-0.5 left-1.5 text-[8px] uppercase tracking-[0.16em] text-[#ECE8E1]/55">
-        {snap.radarTimer > 0 ? `SCAN ${Math.ceil(snap.radarTimer)}S` : 'TECH OUTPOST'}
+      <div className="mono absolute bottom-0.5 left-1 text-[7px] uppercase tracking-[0.14em] text-[#ECE8E1]/60">
+        {snap.radarTimer > 0 ? `SCAN ${Math.ceil(snap.radarTimer)}S` : 'OUTPOST'}
       </div>
     </div>
   )
