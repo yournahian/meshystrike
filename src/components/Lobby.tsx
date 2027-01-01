@@ -126,6 +126,7 @@ export function Lobby({
     { id: 'play', label: 'PLAY' },
     { id: 'heroes', label: 'HEROES' },
     { id: 'weapons', label: 'WEAPONS' },
+    { id: 'rooms', label: 'ONLINE' },
     { id: 'settings', label: 'SETTINGS' },
   ]
 
@@ -497,6 +498,7 @@ export function Lobby({
               <div className="flex-1 overflow-y-auto pr-1">
                 <MultiplayerCard
                   account={account}
+                  callsign={operatorLabel}
                   busy={busy}
                   error={onlineError}
                   onOpenAccount={onOpenAccount}

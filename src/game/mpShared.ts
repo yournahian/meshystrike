@@ -2,7 +2,7 @@ import type { WeaponId } from './types'
 
 /** Rules and wire protocol shared by the browser client and the multiplayer server. */
 export const MP = {
-  maxPlayers: 8,
+  maxPlayers: 10,
   killLimit: 15,
   matchSeconds: 300,
   respawnMs: 3000,

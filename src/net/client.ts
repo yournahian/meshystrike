@@ -8,12 +8,13 @@ export class NetError extends Error {
 
 export type WelcomeMsg = Extract<ServerMsg, { t: 'welcome' }>
 
-/** Where the multiplayer server lives. Set VITE_MP_URL (a ws:// or wss:// address) once it is hosted. */
+const DEFAULT_MP_URL = 'wss://meshy-strike-mp.meshystrike.workers.dev/mp'
+
+/** Where the multiplayer server lives. Defaults to the live Cloudflare Workers Durable Object hub. */
 export function mpUrl(): string {
   const env: unknown = import.meta.env.VITE_MP_URL
   if (typeof env === 'string' && env) return env
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${proto}//${window.location.host}/mp`
+  return DEFAULT_MP_URL
 }
 
 export class NetClient {

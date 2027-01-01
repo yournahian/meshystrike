@@ -192,15 +192,11 @@ export default function App() {
 
   const playOnline = async (kind: OnlineKind, code?: string) => {
     if (!engine) return
-    if (!account) {
-      setAccountModal(true)
-      return
-    }
     setOnlineError(null)
     setBusy(true)
     const net = new NetClient()
     try {
-      const name = cleanName(account.username)
+      const name = cleanName(account?.username || callsign || 'OPERATOR')
       const first: ClientMsg =
         kind === 'global'
           ? { t: 'global', name }
