@@ -59,6 +59,13 @@ body {
   }
 }
 
+/* Landscape phone proportional scaling (height <= 520px on touch devices) — desktop untouched */
+@media (max-height: 520px) and (pointer: coarse) {
+  html {
+    font-size: 12px;
+  }
+}
+
 .display {
   font-family: 'Barlow Condensed', 'Space Grotesk', sans-serif;
   letter-spacing: 0.02em;
