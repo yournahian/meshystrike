@@ -286,9 +286,9 @@ export default function App() {
     <div className="fixed inset-0 h-[100dvh] w-screen overflow-hidden bg-[var(--bg)]">
       <GameCanvas quality={quality} onEngine={setEngine} onMatchEnd={onMatchEnd} onPvpClosed={onPvpClosed} />
 
-      {/* Phone-only: block entire game in portrait until rotated, then prompt fullscreen in landscape */}
+      {/* Phone-only: block entire game in portrait until rotated, then prompt fullscreen immediately (before loading finishes) */}
       {isMobile && isPortrait && <RotatePhoneOverlay />}
-      {isMobile && !isPortrait && screen !== 'boot' && <MobileFullscreenPrompt />}
+      {isMobile && !isPortrait && <MobileFullscreenPrompt />}
 
       {screen === 'game' && snap && (
         <Hud
