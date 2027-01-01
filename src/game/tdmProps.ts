@@ -1,7 +1,6 @@
 import * as THREE from 'three'
-import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js'
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import type { AABB } from './collision'
+import { getSharedGltfLoader } from './gltfLoader'
 import type { MinimapEntity } from './types'
 
 /**
@@ -64,15 +63,7 @@ export interface PropTickResult {
 
 const propCache = new Map<PropKey, Promise<THREE.Group | null>>()
 
-function makeLoader() {
-  const draco = new DRACOLoader()
-  draco.setDecoderPath('/draco/')
-  const loader = new GLTFLoader()
-  loader.setDRACOLoader(draco)
-  return loader
-}
-
-const sharedLoader = makeLoader()
+const sharedLoader = getSharedGltfLoader()
 
 function loadPropTemplate(key: PropKey, targetMeters: number): Promise<THREE.Group | null> {
   let p = propCache.get(key)

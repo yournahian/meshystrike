@@ -164,9 +164,11 @@ export function createRig(container: HTMLElement, quality: Quality): RenderRig {
       const r = renderer as THREE.WebGLRenderer & {
         compileAsync?: (s: THREE.Object3D, c: THREE.Camera) => Promise<void>
       }
-      if (typeof r.compileAsync === 'function') {
-        await r.compileAsync(scene, camera)
-        await r.compileAsync(vmScene, vmCamera)
+      if (typeof r.compileAsync === 'function' && !mobile) {
+        await Promise.race([
+          Promise.all([r.compileAsync(scene, camera), r.compileAsync(vmScene, vmCamera)]),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 4000)),
+        ])
       } else {
         renderer.compile(scene, camera)
         renderer.compile(vmScene, vmCamera)

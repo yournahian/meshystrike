@@ -1,7 +1,7 @@
 import * as THREE from 'three'
-import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js'
-import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js'
+import type { GLTF } from 'three/addons/loaders/GLTFLoader.js'
 import { clone } from 'three/addons/utils/SkeletonUtils.js'
+import { getSharedGltfLoader } from './gltfLoader'
 import { buildDetailedRifle } from './weaponModels'
 import { loadArmoryWeaponMesh } from './weaponShowcase'
 
@@ -87,11 +87,7 @@ export interface SoldierOptions {
 function loadGltf(modelPath = DEFAULT_MODEL_PATH): Promise<GLTF> {
   let promise = gltfPromises.get(modelPath)
   if (!promise) {
-    const draco = new DRACOLoader()
-    draco.setDecoderPath('/draco/')
-    const loader = new GLTFLoader()
-    loader.setDRACOLoader(draco)
-    promise = loader
+    promise = getSharedGltfLoader()
       .loadAsync(modelPath)
       .then((g) => {
         loadedGltfs.set(modelPath, g)

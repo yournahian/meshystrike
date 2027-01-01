@@ -1,14 +1,10 @@
-import * as THREE from 'three'
-import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js'
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
 import { CHARACTERS } from '@/lib/charactersRegistry'
 import { soundEngine } from './audio/soundEngine'
+export { getSharedGltfLoader } from './gltfLoader'
 import { preloadSoldier } from './soldierModel'
 import { PROP_PATHS } from './tdmProps'
 import { WEAPONS, WEAPON_ORDER } from './types'
 
-let sharedGltfLoader: GLTFLoader | null = null
 const warmedUrls = new Set<string>()
 let fullPreloadPromise: Promise<void> | null = null
 let fullPreloadDone = false
@@ -19,20 +15,6 @@ export interface LoadProgress {
   loadedCount: number
   totalCount: number
   loadedMB: number
-}
-
-/** Shared cached GLTFLoader configured with DRACOLoader + MeshoptDecoder. */
-export function getSharedGltfLoader(manager?: THREE.LoadingManager): GLTFLoader {
-  if (!sharedGltfLoader || manager) {
-    const draco = new DRACOLoader(manager)
-    draco.setDecoderPath('/draco/')
-    const loader = new GLTFLoader(manager)
-    loader.setDRACOLoader(draco)
-    loader.setMeshoptDecoder(MeshoptDecoder)
-    if (!manager) sharedGltfLoader = loader
-    return loader
-  }
-  return sharedGltfLoader
 }
 
 export function isGameFullyPreloaded(): boolean {
@@ -159,7 +141,10 @@ export async function preloadEntireGame(
 
     if (warmupFn) {
       try {
-        await warmupFn()
+        await Promise.race([
+          warmupFn(),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 10000)),
+        ])
       } catch {
         // safe fallback
       }
