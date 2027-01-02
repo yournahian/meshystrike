@@ -7,6 +7,7 @@ import {
   toEngineQuality,
   updateSettings,
   useSettings,
+  type BotDifficulty,
   type CrosshairColor,
   type FpsCap,
   type GraphicsPreset,
@@ -86,6 +87,39 @@ export function LobbySettingsView({ onQuality }: Props) {
       {/* RIGHT SETTINGS PANEL */}
       <div className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-4 py-4 sm:px-10 sm:py-8 lg:px-14">
         <div className="max-w-4xl divide-y divide-[#ECE8E1]/16">
+          {/* BOT DIFFICULTY (General tab) */}
+          {cat === 'general' && (
+            <div className="flex flex-wrap items-center justify-between gap-4 py-5">
+              <div className="w-56">
+                <span className="display block text-xl font-bold uppercase tracking-[0.06em] text-[#ECE8E1]">
+                  BOT DIFFICULTY
+                </span>
+                <span className="mono text-[10px] uppercase tracking-[0.14em] text-[#ECE8E1]/50">
+                  REACTION · ACCURACY · TACTICS
+                </span>
+              </div>
+              <div className="grid max-w-xl flex-1 grid-cols-3 gap-3">
+                {(['easy', 'normal', 'hard'] as BotDifficulty[]).map((diff) => {
+                  const active = settings.botDifficulty === diff
+                  return (
+                    <button
+                      key={diff}
+                      type="button"
+                      onClick={() => updateSettings({ botDifficulty: diff })}
+                      className={`display min-h-[44px] border px-4 py-2 text-lg font-extrabold uppercase tracking-[0.08em] transition-colors ${
+                        active
+                          ? 'border-[#FF4655] bg-[#FF4655]/20 text-[#ECE8E1]'
+                          : 'border-[#ECE8E1]/20 bg-[#ECE8E1]/[0.03] text-[#ECE8E1]/65 hover:border-[#ECE8E1]/45 hover:text-[#ECE8E1]'
+                      }`}
+                    >
+                      {diff}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
           {/* GRAPHICS QUALITY (shown in Graphics & General) */}
           {(cat === 'graphics' || cat === 'general') && (
             <div className="flex flex-wrap items-center justify-between gap-4 py-5">

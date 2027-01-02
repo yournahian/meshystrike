@@ -14,6 +14,11 @@ export interface BotPose {
   alert: number
   /** Extra head turn, in radians, relative to the body. */
   headYaw: number
+  /** Optional combat posture flags for crouch-peeking, shooting, reloading & jumping. */
+  crouching?: boolean
+  shooting?: boolean
+  reloading?: boolean
+  jumping?: boolean
 }
 
 /** The visible body of a bot. The realistic soldier is used once its model has loaded, the blocky rig otherwise. */
@@ -87,6 +92,9 @@ class SoldierVisual implements BotVisual {
   animate(dt: number, s: BotPose) {
     if (this.dead) return
     this.soldier.animateBot(dt, s)
+    // Subtle crouch-peek vertical drop without detaching feet from ground
+    const targetY = s.crouching ? -0.18 : 0
+    this.root.position.y += (targetY - this.root.position.y) * Math.min(1, dt * 12)
   }
 
   die(dir: THREE.Vector3 | null, yaw: number) {

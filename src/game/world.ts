@@ -1,5 +1,6 @@
 import * as THREE from 'three'
-import { getSharedGltfLoader } from './gltfLoader'
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import type { AABB, JumpPad } from './collision'
 
 export const ARENA_HALF = 46
@@ -139,7 +140,10 @@ export function buildWorld(scene: THREE.Scene, onReady?: () => void, maxAnisotro
   let loadedScene: THREE.Group | null = null
   const microBump = createArchitecturalMicroMap()
 
-  const loader = getSharedGltfLoader()
+  const draco = new DRACOLoader()
+  draco.setDecoderPath('/draco/')
+  const loader = new GLTFLoader()
+  loader.setDRACOLoader(draco)
 
   const ready = loader
     .loadAsync('/maps/tech-outpost-full-map.glb')
@@ -306,6 +310,7 @@ export function buildWorld(scene: THREE.Scene, onReady?: () => void, maxAnisotro
           mats.forEach((mat) => mat.dispose())
         })
       }
+      draco.dispose()
     },
   }
 }

@@ -1,8 +1,10 @@
 import * as THREE from 'three'
+import { AiDebugOverlay } from './aiDebugOverlay'
 import { preloadSoldier } from './soldierModel'
-import { Bot, createSquad, disposeBotAssets, type BotContext, type Squad } from './bots'
+import { Bot, disposeBotAssets, type BotContext } from './bots'
 import { groundHeight, raycastWorld } from './collision'
 import { Effects } from './effects'
+import { EntityRegistry, TeamIntel, type CombatEntity, type TeamId } from './entityRegistry'
 import { NavGrid } from './nav'
 import { PvpController, type PvpBridge } from './pvp'
 import type { NetClient, WelcomeMsg } from '@/net/client'
@@ -32,6 +34,9 @@ interface ThrownGrenade {
   pos: THREE.Vector3
   vel: THREE.Vector3
   fuse: number
+  team: TeamId
+  ownerId: string
+  ownerCallsign: string
 }
 
 export interface EngineEvents {
@@ -57,7 +62,14 @@ export class ArcStrikeEngine {
   private aimCheckT = 0
   private nav: NavGrid
   private pvp: PvpController | null = null
-  private squad: Squad = createSquad()
+  private registry = new EntityRegistry()
+  private blueIntel = new TeamIntel()
+  private redIntel = new TeamIntel()
+  private aiDebug: AiDebugOverlay | null = null
+  private readonly autoDemoMode =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('demo') === '1' &&
+    new URLSearchParams(window.location.search).get('match') === 'auto'
   private raf = 0
   private last = performance.now()
   private matchStart = 0
@@ -172,13 +184,16 @@ export class ArcStrikeEngine {
           (x, z) => groundHeight(x, z, 0.25, 3.0, this.world.colliders, this.world.walkableMeshes),
           this.world.colliders,
         )
-        this.nav = new NavGrid(this.world.colliders)
+        this.nav = new NavGrid(this.world.colliders, 0.55, this.world.jumpPads)
       },
       this.rig.renderer.capabilities.getMaxAnisotropy(),
     )
     this.props = new TdmPropManager(this.rig.scene)
     this.fx = new Effects(this.rig.scene)
-    this.nav = new NavGrid(this.world.colliders)
+    this.nav = new NavGrid(this.world.colliders, 0.55, this.world.jumpPads)
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('debug') === 'ai') {
+      this.aiDebug = new AiDebugOverlay(this.rig.scene)
+    }
     this.player = new PlayerController(this.rig.camera)
     this.player.reset(this.world.playerSpawn, this.world.playerYaw)
     this.ro = new ResizeObserver(() => this.rig.resize())
@@ -499,16 +514,29 @@ export class ArcStrikeEngine {
     this.bots.forEach((b) => b.dispose(this.rig.scene))
     this.allies.forEach((a) => a.dispose(this.rig.scene))
     const redNames = ['REX', 'BLAZE', 'ECHO', 'TITAN', 'GHOST']
-    const blueNames = ['AETHER', 'VOLT', 'NOVA', 'FLARE']
+    const blueNames = this.autoDemoMode ? ['SOLAR', 'AETHER', 'VOLT', 'NOVA', 'FLARE'] : ['AETHER', 'VOLT', 'NOVA', 'FLARE']
     const redSpawns = this.world.redSpawns.length ? this.world.redSpawns : this.world.botSpawns
-    const blueSpawns = this.world.blueSpawns.length > 1 ? this.world.blueSpawns.slice(1) : [this.world.playerSpawn]
+    const blueSpawns = this.autoDemoMode
+      ? this.world.blueSpawns.length
+        ? this.world.blueSpawns
+        : [this.world.playerSpawn]
+      : this.world.blueSpawns.length > 1
+        ? this.world.blueSpawns.slice(1)
+        : [this.world.playerSpawn]
     this.bots = redNames.map(
-      (name, i) => new Bot(this.rig.scene, redSpawns[i % redSpawns.length], 1, i, 'red', name),
+      (name, i) => new Bot(this.rig.scene, redSpawns[i % redSpawns.length], 1, i, 'red', name, { spawnTime: 0 }),
     )
     this.allies = blueNames.map(
-      (name, i) => new Bot(this.rig.scene, blueSpawns[i % blueSpawns.length], 1, i + 1, 'blue', name),
+      (name, i) => new Bot(this.rig.scene, blueSpawns[i % blueSpawns.length], 1, this.autoDemoMode ? i : i + 1, 'blue', name, { spawnTime: 0 }),
     )
-    this.squad = createSquad()
+    if (this.autoDemoMode) {
+      this.hp = 0 // spectator mode: all 10 combatants are bots
+      this.respawnTimer = 99999
+    }
+    this.registry.clear()
+    this.blueIntel.clear()
+    this.redIntel.clear()
+    this.invulnTimer = 3.0
     this.player.reset(this.world.playerSpawn, this.world.playerYaw)
     this.equip(starterWeapon)
     this.reloadT = 0
@@ -695,6 +723,7 @@ export class ArcStrikeEngine {
     if (document.pointerLockElement === this.canvas) document.exitPointerLock()
     this.bots.forEach((b) => b.dispose(this.rig.scene))
     this.allies.forEach((a) => a.dispose(this.rig.scene))
+    this.aiDebug?.dispose()
     disposeBotAssets()
     this.viewModels.forEach((v) => v.dispose())
     this.fx.dispose()
@@ -716,7 +745,9 @@ export class ArcStrikeEngine {
     const n = MATCH.botsPerRound[this.round]
     const spawns = [...this.world.botSpawns].sort(() => Math.random() - 0.5)
     this.bots = Array.from({ length: n }, (_, i) => new Bot(this.rig.scene, spawns[i % spawns.length], this.round, i))
-    this.squad = createSquad()
+    this.registry.clear()
+    this.blueIntel.clear()
+    this.redIntel.clear()
     this.player.reset(this.world.playerSpawn, this.world.playerYaw)
     this.hp = 100
     this.roundKills = []
@@ -960,7 +991,7 @@ export class ArcStrikeEngine {
       this.hitMarker = 0.22
       this.headMarker = headHit
       this.audio.hit(headHit)
-      if (bestBot.damage(dmg, dir)) {
+      if (bestBot.damage(dmg, dir, this.roundClock)) {
         this.headMarker = true
         this.onKill(bestBot, headHit)
       }
@@ -969,7 +1000,10 @@ export class ArcStrikeEngine {
       if (bestT < 139) this.fx.decal(hit, this.tmpN.clone())
     }
     for (const b of this.bots) {
-      if (b.alive && b.pos.distanceTo(this.player.pos) < 48) b.hear(this.player.pos)
+      if (b.alive) b.hear(this.player.pos, 35)
+    }
+    for (const a of this.allies) {
+      if (a.alive) a.hear(this.player.pos, 35)
     }
     if (a.mag === 0 && a.reserve > 0) setTimeout(() => this.startReload(), 160)
   }
@@ -1052,7 +1086,41 @@ export class ArcStrikeEngine {
     this.rig.scene.add(mesh)
     const vel = dir.multiplyScalar(19.5)
     vel.y += 4.2
-    this.activeGrenades.push({ mesh, pos: startPos, vel, fuse: 1.75 })
+    this.activeGrenades.push({
+      mesh,
+      pos: startPos,
+      vel,
+      fuse: 1.75,
+      team: 'blue',
+      ownerId: 'player',
+      ownerCallsign: 'YOU',
+    })
+    this.audio.grenadeThrow()
+  }
+
+  /** Spawns a tactical grenade thrown by a bot toward `targetPos` (friendly fire OFF). */
+  private throwBotGrenade(bot: Bot, from: THREE.Vector3, targetPos: THREE.Vector3) {
+    const mesh = this.props.createGrenadeMesh()
+    const to = targetPos.clone().sub(from)
+    const horiz = Math.hypot(to.x, to.z) || 1
+    const flightT = THREE.MathUtils.clamp(horiz / 17.5, 0.55, 1.45)
+    const vel = new THREE.Vector3(
+      to.x / flightT,
+      (to.y + 0.5 * 18 * flightT * flightT) / flightT,
+      to.z / flightT,
+    )
+    const startPos = from.clone().addScaledVector(to.normalize(), 0.6)
+    mesh.position.copy(startPos)
+    this.rig.scene.add(mesh)
+    this.activeGrenades.push({
+      mesh,
+      pos: startPos,
+      vel,
+      fuse: Math.max(1.1, flightT + 0.35),
+      team: bot.team,
+      ownerId: bot.id,
+      ownerCallsign: bot.callsign,
+    })
     this.audio.grenadeThrow()
   }
 
@@ -1099,17 +1167,30 @@ export class ArcStrikeEngine {
           this.player.shake((Math.random() - 0.5) * shake, shake, (Math.random() - 0.5) * shake)
         }
         const radius = 6.8
-        for (const b of this.bots) {
-          if (!b.alive) continue
-          const d = b.pos.distanceTo(g.pos)
-          if (d < radius) {
-            const dmg = Math.round(125 * (1 - (d / radius) * 0.78))
-            const push = b.pos.clone().sub(g.pos).setY(0).normalize()
-            this.fx.damageNumber(b.pos.clone().setY(b.pos.y + 1.55), dmg, true)
-            this.hitMarker = 0.28
-            this.headMarker = true
-            this.audio.hit(true)
-            if (b.damage(dmg, push)) this.onKill(b, false)
+        // Notify all bots of explosion sound within 45m
+        for (const b of this.bots) if (b.alive) b.hear(g.pos, 45)
+        for (const a of this.allies) if (a.alive) a.hear(g.pos, 45)
+
+        // Friendly fire OFF: damage ONLY living opposite-team entities in EntityRegistry
+        for (const target of this.registry.livingEnemiesOf(g.team)) {
+          if (!this.registry.canDamage(g.team, target, this.roundClock)) continue
+          const d = target.position.distanceTo(g.pos)
+          if (d >= radius) continue
+          const dmg = Math.round(115 * (1 - (d / radius) * 0.75))
+          const push = target.position.clone().sub(g.pos).setY(0).normalize()
+          if (!target.isBot) {
+            this.hurt(dmg, g.pos, g.ownerCallsign)
+          } else if (target.bot) {
+            if (g.ownerId === 'player') {
+              this.fx.damageNumber(target.position.clone().setY(target.position.y + 1.55), dmg, true)
+              this.hitMarker = 0.28
+              this.headMarker = true
+              this.audio.hit(true)
+            }
+            if (target.bot.damage(dmg, push, this.roundClock)) {
+              if (g.ownerId === 'player') this.onKill(target.bot, false)
+              else this.onBotElimination(g.team, g.ownerCallsign, target.bot, false)
+            }
           }
         }
         this.rig.scene.remove(g.mesh)
@@ -1144,7 +1225,14 @@ export class ArcStrikeEngine {
       this.frames = 0
       this.fpsClock = 0
     }
-    this.step(dt, now / 1000)
+    if (this.autoDemoMode && this.phase === 'live') {
+      for (let s = 0; s < 4; s++) this.step(dt, now / 1000)
+      const a = (now / 1000) * 0.14
+      this.rig.camera.position.set(Math.sin(a) * 32, 18, Math.cos(a) * 32)
+      this.rig.camera.lookAt(0, 1.5, 0)
+    } else {
+      this.step(dt, now / 1000)
+    }
     this.rig.render(now / 1000)
   }
 
@@ -1303,16 +1391,30 @@ export class ArcStrikeEngine {
           }
         }
 
-        // Tick 3-second auto-respawn for eliminated Red bots inside Spawn_Red
+        // Tick 3-second auto-respawn for eliminated Red & Blue bots inside their team spawn bays
         for (const [bot, t] of Array.from(this.botRespawnTimers.entries())) {
           const next = t - dt
           if (next <= 0) {
             this.botRespawnTimers.delete(bot)
-            const idx = this.bots.indexOf(bot)
-            if (idx >= 0) {
+            this.registry.remove(bot.id)
+            const redIdx = this.bots.indexOf(bot)
+            if (redIdx >= 0) {
               bot.dispose(this.rig.scene)
-              const sp = this.world.botSpawns[Math.floor(Math.random() * this.world.botSpawns.length)]
-              this.bots[idx] = new Bot(this.rig.scene, sp, 1, idx, 'red', bot.callsign)
+              const redSpawns = this.world.redSpawns.length ? this.world.redSpawns : this.world.botSpawns
+              const sp = redSpawns[redIdx % redSpawns.length]
+              this.bots[redIdx] = new Bot(this.rig.scene, sp, 1, redIdx, 'red', bot.callsign, {
+                spawnTime: this.roundClock,
+              })
+            } else {
+              const allyIdx = this.allies.indexOf(bot)
+              if (allyIdx >= 0) {
+                bot.dispose(this.rig.scene)
+                const blueSpawns = this.world.blueSpawns.length > 1 ? this.world.blueSpawns.slice(1) : [this.world.playerSpawn]
+                const sp = blueSpawns[allyIdx % blueSpawns.length]
+                this.allies[allyIdx] = new Bot(this.rig.scene, sp, 1, allyIdx + 1, 'blue', bot.callsign, {
+                  spawnTime: this.roundClock,
+                })
+              }
             }
           } else {
             this.botRespawnTimers.set(bot, next)
@@ -1371,40 +1473,103 @@ export class ArcStrikeEngine {
     this.player.look(dz(this.aimX) * 1100 * dt, dz(this.aimY) * 500 * dt, this.lookSens())
   }
 
+  private syncEntityRegistry() {
+    this.registry.upsert({
+      id: 'player',
+      callsign: 'YOU',
+      team: 'blue',
+      isBot: false,
+      alive: this.hp > 0 && this.phase === 'live',
+      health: this.hp,
+      maxHealth: 100,
+      armor: this.armor,
+      invulnUntil: this.invulnTimer > 0 ? this.roundClock + this.invulnTimer : 0,
+      position: this.player.pos.clone(),
+      eyePosition: this.player.eye(new THREE.Vector3()),
+      velocity: this.player.vel.clone(),
+    })
+    for (const b of this.bots) b.syncToRegistry(this.registry)
+    for (const a of this.allies) a.syncToRegistry(this.registry)
+  }
+
+  private onBotElimination(killerTeam: TeamId, killerCallsign: string, victim: Bot, hs: boolean) {
+    if (killerTeam === 'blue') this.blueKills += 1
+    else this.redKills += 1
+    if (!this.firstBloodDone) {
+      this.firstBloodDone = true
+      this.audio.announce('voice/first_blood')
+    }
+    this.checkLeadChange()
+    this.props.spawnDeathBox(victim.pos)
+    this.botRespawnTimers.set(victim, 3.0)
+    this.pushFeed(`${killerCallsign} eliminated ${victim.callsign}`, hs)
+  }
+
   private updateBots(dt: number) {
+    this.syncEntityRegistry()
+    const pickups = this.props.getPickupSpots()
+    const activeBombs = this.activeGrenades.map((g) => ({ pos: g.pos, team: g.team, fuse: g.fuse }))
     const ctx: BotContext = {
-      playerFeet: this.player.pos,
-      playerEye: this.player.eye(this.tmpV),
-      playerSpeed: this.player.speed,
-      playerAlive: this.hp > 0 && this.phase === 'live',
+      registry: this.registry,
+      blueIntel: this.blueIntel,
+      redIntel: this.redIntel,
       colliders: this.world.colliders,
-      waypoints: this.world.waypoints,
+      walkableMeshes: this.world.walkableMeshes,
+      jumpPads: this.world.jumpPads,
       nav: this.nav,
-      squad: this.squad,
-      bots: this.bots,
+      pickups,
+      activeBombs,
+      rayBudget: { remaining: 20 },
+      difficulty: this.sens.botDifficulty,
       time: this.roundClock,
-      onShot: (bot, hit, dmg, from, to) => {
-        bot.markFired()
-        this.fx.tracer(from, to, '#ffb070')
+      onShot: (bot, target, hit, hs, dmg, from, to) => {
+        this.fx.tracer(from, to, bot.team === 'blue' ? '#38bdf8' : '#ffb070')
         this.audio.botShot(bot.pos)
         this.fx.botFlash(from)
         this.fx.soundWave(from, to.clone().sub(from).normalize(), 0.6)
-        if (hit) this.hurt(dmg, bot)
+        // Alert nearby bots within 35m of gunshot
+        for (const o of this.bots) if (o !== bot && o.alive) o.hear(bot.pos, 35)
+        for (const o of this.allies) if (o !== bot && o.alive) o.hear(bot.pos, 35)
+
+        if (!hit || !target) return
+        if (!this.registry.canDamage(bot.team, target, this.roundClock)) return
+        const shotDir = to.clone().sub(from).normalize()
+        if (!target.isBot) {
+          this.hurt(dmg, bot.pos, bot.callsign)
+        } else if (target.bot) {
+          this.bodyHit(to, shotDir, hs)
+          if (target.bot.damage(dmg, shotDir, this.roundClock)) {
+            this.onBotElimination(bot.team, bot.callsign, target.bot, hs)
+          }
+        }
+      },
+      onThrowBomb: (bot, from, targetPos) => {
+        this.throwBotGrenade(bot, from, targetPos)
       },
     }
-    for (const b of this.bots) {
+
+    const allBots = [...this.bots, ...this.allies]
+    for (const b of allBots) {
       b.update(dt, ctx)
-      if (!b.alive && b.consumeLanded()) this.fx.dust(b.pos.clone().setY(0.05), 8, 1.2)
+      if (b.alive) {
+        const picked = this.props.tryBotPickup(b.pos)
+        if (picked && (picked.healHp > 0 || picked.addShield > 0)) {
+          b.heal(picked.healHp, picked.addShield)
+        }
+      } else if (b.consumeLanded()) {
+        this.fx.dust(b.pos.clone().setY(0.05), 8, 1.2)
+      }
     }
-    for (const a of this.allies) {
-      a.update(dt, ctx)
-    }
-    if (this.phase === 'live' && this.roundClock > 14) {
-      for (const b of this.bots) if (b.alive && (b.state === 'patrol' || b.state === 'hold') && Math.random() < dt * 0.15) b.hear(this.player.pos)
+
+    if (this.aiDebug) {
+      this.aiDebug.update(
+        allBots.map((b) => b.getDebugInfo(this.registry)),
+        this.roundClock,
+      )
     }
   }
 
-  private hurt(dmg: number, from: Bot) {
+  private hurt(dmg: number, fromPos: THREE.Vector3, attackerCallsign = 'RED') {
     if (this.hp <= 0 || this.invulnTimer > 0) return
     const prevArmor = this.armor
     const absorbed = this.armor > 0 ? Math.min(this.armor, dmg * 0.5) : 0
@@ -1412,7 +1577,7 @@ export class ArcStrikeEngine {
     const shieldBroke = prevArmor > 0 && this.armor <= 0
     this.hp -= dmg - absorbed
     haptic(28)
-    this.takeHit(from.pos, Math.max(0, this.hp), dmg, shieldBroke)
+    this.takeHit(fromPos, Math.max(0, this.hp), dmg, shieldBroke)
     if (this.hp <= 0 && !this.pvp && this.phase === 'live') {
       this.hp = 0
       this.killStreak = 0
@@ -1428,7 +1593,7 @@ export class ArcStrikeEngine {
       this.scoped = false
       this.triggerDown = false
       this.audio.death()
-      this.pushFeed('RED eliminated BLUE', false)
+      this.pushFeed(`${attackerCallsign} eliminated YOU`, false)
       this.setBanner('ELIMINATED // RESPAWNING IN 3S', 3.0)
     }
   }
@@ -1453,10 +1618,11 @@ export class ArcStrikeEngine {
     for (const a of this.allies) {
       if (a.alive) out.push({ x: a.pos.x, z: a.pos.z, kind: 'ally' })
     }
+    const teamSpotted = new Set(this.blueIntel.recent(this.roundClock, 3.5).map((r) => r.entityId))
     for (const b of this.bots) {
       if (!b.alive) continue
-      // Show Red dot when spotted in LOS, recently firing, or during active Recon Radar Scan
-      if (this.radarTimer > 0 || b.visibleToPlayer || b.recentlyFired()) {
+      // Show Red dot when spotted by player OR any Blue teammate, firing, or during Recon Radar Scan
+      if (this.radarTimer > 0 || b.visibleToPlayer || b.recentlyFired() || teamSpotted.has(b.id)) {
         out.push({ x: b.pos.x, z: b.pos.z, kind: 'enemy' })
       }
     }

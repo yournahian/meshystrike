@@ -1,6 +1,6 @@
 import * as THREE from 'three'
-import type { GLTF } from 'three/addons/loaders/GLTFLoader.js'
-import { getSharedGltfLoader } from './gltfLoader'
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js'
+import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js'
 import { WEAPONS, WEAPON_ORDER, type WeaponId } from './types'
 
 export type ArmoryWeaponId = WeaponId
@@ -48,7 +48,11 @@ const cache = new Map<string, Promise<GLTF>>()
 function loadWeaponGltf(path: string): Promise<GLTF> {
   let p = cache.get(path)
   if (!p) {
-    p = getSharedGltfLoader().loadAsync(path).catch((err) => {
+    const draco = new DRACOLoader()
+    draco.setDecoderPath('/draco/')
+    const loader = new GLTFLoader()
+    loader.setDRACOLoader(draco)
+    p = loader.loadAsync(path).catch((err) => {
       cache.delete(path)
       throw err
     })

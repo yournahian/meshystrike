@@ -1,48 +1,130 @@
 import * as THREE from 'three'
+import type { BotDifficulty } from '@/lib/settings'
 import { disposeCharacterAssets } from './characters'
 import { createBotVisual, type BotVisual } from './botVisual'
-import { lineOfSight, raySphere, rayAABB, resolveCircle, type AABB } from './collision'
-import type { NavGrid } from './nav'
+import { groundHeight, lineOfSight, rayAABB, raySphere, resolveCircle, type AABB, type JumpPad } from './collision'
+import type { CombatEntity, EntityRegistry, TeamId, TeamIntel } from './entityRegistry'
+import { ARENA_BOUNDS, LANE_WAYPOINTS, type LaneId, type NavGrid } from './nav'
 import { createAllyTag, createEnemyHealthBar } from './teamIndicators'
 
-/** Shared team knowledge: whoever spots the player tells everyone else. */
-export interface Squad {
-  version: number
+export type BotState =
+  | 'ROAM'
+  | 'ENGAGE'
+  | 'TAKE_COVER'
+  | 'FLANK'
+  | 'RETREAT'
+  | 'REGROUP'
+  | 'PICKUP'
+  | 'DEAD'
+
+type Role = 'rusher' | 'flanker' | 'anchor'
+
+export interface PickupSpot {
   pos: THREE.Vector3
-  time: number
-  reporter: Bot | null
+  kind: 'medkit' | 'ammo' | 'chest' | 'pod'
+  ready: boolean
 }
 
-export const createSquad = (): Squad => ({ version: 0, pos: new THREE.Vector3(), time: -99, reporter: null })
+export interface ActiveBombInfo {
+  pos: THREE.Vector3
+  team: TeamId
+  fuse: number
+}
 
 export interface BotContext {
-  playerFeet: THREE.Vector3
-  playerEye: THREE.Vector3
-  playerSpeed: number
-  playerAlive: boolean
+  registry: EntityRegistry
+  blueIntel: TeamIntel
+  redIntel: TeamIntel
   colliders: AABB[]
-  waypoints: THREE.Vector3[]
+  walkableMeshes?: THREE.Object3D[]
+  jumpPads?: JumpPad[]
   nav: NavGrid
-  squad: Squad
-  bots: Bot[]
-  /** Seconds since the round went live. */
+  pickups: PickupSpot[]
+  activeBombs: ActiveBombInfo[]
+  /** Shared per-frame LOS raycast budget across all bots (capped at ~20/frame). */
+  rayBudget: { remaining: number }
+  difficulty: BotDifficulty
+  /** Match clock in seconds. */
   time: number
-  /** Called when a bot fires. `hit` tells whether the shot lands on the player. */
-  onShot: (bot: Bot, hit: boolean, damage: number, from: THREE.Vector3, to: THREE.Vector3) => void
+  /** Fired when a bot shoots at a target entity. */
+  onShot: (
+    bot: Bot,
+    target: CombatEntity | null,
+    hit: boolean,
+    headshot: boolean,
+    damage: number,
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+  ) => void
+  /** Fired when a bot throws a tactical bomb toward `targetPos`. */
+  onThrowBomb?: (bot: Bot, from: THREE.Vector3, targetPos: THREE.Vector3) => void
+}
+
+export interface BotDebugSnapshot {
+  id: string
+  callsign: string
+  team: TeamId
+  state: BotState
+  hp: number
+  ammo: number
+  targetCallsign: string | null
+  pos: THREE.Vector3
+  yaw: number
+  path: THREE.Vector3[]
+  lastSeen: THREE.Vector3 | null
+  stuckRecoveries: number
+}
+
+interface DiffProfile {
+  reactionMin: number
+  reactionMax: number
+  aimSpeed: number
+  baseSpread: number
+  hsChance: number
+  burstInterval: number
+  damageMul: number
+}
+
+const DIFFICULTY_PROFILES: Record<BotDifficulty, DiffProfile> = {
+  easy: {
+    reactionMin: 0.38,
+    reactionMax: 0.45,
+    aimSpeed: 4.5,
+    baseSpread: 0.085,
+    hsChance: 0.08,
+    burstInterval: 0.21,
+    damageMul: 0.8,
+  },
+  normal: {
+    reactionMin: 0.29,
+    reactionMax: 0.36,
+    aimSpeed: 7.2,
+    baseSpread: 0.048,
+    hsChance: 0.16,
+    burstInterval: 0.15,
+    damageMul: 1.0,
+  },
+  hard: {
+    reactionMin: 0.25,
+    reactionMax: 0.29,
+    aimSpeed: 10.5,
+    baseSpread: 0.026,
+    hsChance: 0.26,
+    burstInterval: 0.125,
+    damageMul: 1.15,
+  },
 }
 
 const HEAD_Y = 1.62
 const HEAD_R = 0.22
 const MAG = 30
+const VISION_RANGE = 60
+const VISION_HALF_CONE = (55 * Math.PI) / 180 // 110° total FOV cone
+const MEMORY_SEC = 4.0
+const BOMB_COOLDOWN = 12.0
+const BOT_RADIUS = 0.38
 
-export function disposeBotAssets() {
-  disposeCharacterAssets()
-}
-
-type BotState = 'hold' | 'patrol' | 'investigate' | 'engage' | 'cover' | 'dead'
-type Role = 'rusher' | 'flanker' | 'anchor'
-type Phase = 'aim' | 'burst' | 'move'
-type MoveMode = 'strafe' | 'advance' | 'back'
+const LANE_ASSIGNMENT: LaneId[] = ['left', 'left', 'mid', 'right', 'right']
 
 const wrap = (a: number) => {
   let d = a % (Math.PI * 2)
@@ -51,71 +133,89 @@ const wrap = (a: number) => {
   return d
 }
 
+export function disposeBotAssets() {
+  disposeCharacterAssets()
+}
+
 /**
- * Enemy with a small tactical brain: it holds angles, paths around walls, shares sightings with
- * teammates, flanks, shoots from a standstill in bursts, strafes between them, reloads and
- * retreats behind cover, then comes back to peek.
+ * Team-aware 5v5 TDM tactical bot:
+ * - Uses shared EntityRegistry (Blue & Red bots fight symmetrically, zero friendly fire)
+ * - 110° / 60m LOS-raycast vision with staggered ray budget + 4s memory + hearing + team intel
+ * - 7-state FSM at 10Hz (ROAM, ENGAGE, TAKE_COVER, FLANK, RETREAT, REGROUP, PICKUP)
+ * - A* navmesh pathing, 2-1-2 lane spread, separation steering, stuck recovery, ground snap
+ * - Human-like aim smoothing, reaction delay, tracking tightening, crouch-peeking & grenades
  */
 export class Bot {
+  readonly id: string
   readonly group = new THREE.Group()
   readonly pos = this.group.position
-  readonly team: 'red' | 'blue'
+  readonly vel = new THREE.Vector3()
+  readonly team: TeamId
   readonly callsign: string
-  private visual: BotVisual
+  readonly lane: LaneId
+  private readonly role: Role
+  private readonly headless: boolean
+
+  private visual: BotVisual | null = null
   private muzzle: THREE.Object3D
   private allyTag: { sprite: THREE.Sprite; dispose: () => void } | null = null
   private healthBar: { sprite: THREE.Sprite; setRatio: (ratio: number) => void; dispose: () => void } | null = null
+
+  hp: number
+  maxHp: number
+  armor = 25
+  state: BotState = 'ROAM'
+  invulnUntil = 0
   lastDamagedAt = -99
   lastFiredAt = -99
   visibleToPlayer = false
+  stuckRecoveries = 0
+
   private losCheckT = Math.random() * 0.1
-
-  hp: number
-  private maxHp: number
-  state: BotState = 'hold'
-  private role: Role
-  private yaw = Math.random() * Math.PI * 2
-  private lookYaw = this.yaw
+  private decisionT = Math.random() * 0.1 // 10Hz staggered decision clock
   private t = 0
+  private yaw = 0
+  private aimYaw = 0
+  private desiredYaw = 0
 
-  // perception and memory
-  private sight = Math.random() * 0.12
-  private canSee = false
+  // Perception & memory
+  private currentTargetId: string | null = null
+  private canSeeTarget = false
   private seenFor = 0
-  private lostFor = 0
-  private reaction: number
-  private lastKnown = new THREE.Vector3()
-  private hasLastKnown = false
-  private seenVersion = 0
-  private respT = -1
-  private heard: THREE.Vector3 | null = null
-  private hurt = false
+  private trackTime = 0
+  private reactionDelay = 0.33
+  private lastSeenPos = new THREE.Vector3()
+  private lastSeenAt = -99
+  private heardPos: THREE.Vector3 | null = null
+  private heardAt = -99
+  private lastHurtDir: THREE.Vector3 | null = null
 
-  // navigation
-  private goal = new THREE.Vector3()
-  private hasGoal = false
+  // Navigation & movement
   private path: THREE.Vector3[] = []
   private pathIdx = 0
+  private laneWpIdx = 0
   private repathT = 0
-  private flankLeg = false
-  private scanT = 0
-  private holdT: number
   private coverPoint: THREE.Vector3 | null = null
-  private coverT = 0
-  private retreated = false
-  private lastCheck = new THREE.Vector3()
-  private stuckT = 0
+  private coverTimer = 0
+  private lastStuckPos = new THREE.Vector3()
+  private stuckClock = 0
+  private stuckStrikes = 0
+  private tryingToMove = false
+  private vy = 0
+  private onGround = true
+  private padCd = 0
 
-  // combat
-  private mag = MAG
+  // Combat & weapons
+  mag = MAG
   private reloadT = 0
-  private phase: Phase = 'aim'
-  private phaseT = 0.3
-  private moveMode: MoveMode = 'strafe'
-  private strafeDir = Math.random() < 0.5 ? 1 : -1
-  private burstLeft = 0
   private shotCd = 0
+  private burstLeft = 0
+  private strafeDir = Math.random() < 0.5 ? 1 : -1
+  private strafeSwitchT = 0.8 + Math.random() * 0.9
+  private crouchPeek = false
+  private bombCd = 4 + Math.random() * 4 // stagger initial grenades
 
+  // Animation
   private animParity = 0
   private moved = false
   private walkPhase = Math.random() * 6
@@ -124,56 +224,96 @@ export class Bot {
   private headYaw = 0
   private eye = new THREE.Vector3()
   private tmp = new THREE.Vector3()
+  private tmp2 = new THREE.Vector3()
 
   constructor(
-    scene: THREE.Scene,
+    scene: THREE.Scene | null,
     spawn: THREE.Vector3,
     readonly round: number,
     index = 0,
-    team: 'red' | 'blue' = 'red',
+    team: TeamId = 'red',
     callsign?: string,
+    opts?: { headless?: boolean; spawnTime?: number },
   ) {
     this.team = team
+    this.headless = Boolean(opts?.headless || !scene)
     this.callsign = callsign ?? (team === 'blue' ? `BLUE-${index + 1}` : `RED-${index + 1}`)
-    this.pos.copy(spawn)
-    this.lastCheck.copy(spawn)
-    this.reaction = Math.max(0.18, 0.55 - round * 0.07)
-    this.maxHp = this.hp = 100 + round * 6
+    this.id = `${team}-${index}-${this.callsign}`
+    this.lane = LANE_ASSIGNMENT[index % LANE_ASSIGNMENT.length]
     this.role = (['rusher', 'flanker', 'anchor'] as const)[index % 3]
-    this.holdT = this.role === 'anchor' ? 8 + Math.random() * 6 : 1.5 + Math.random() * 3
-    this.visual = createBotVisual(index, team)
-    this.muzzle = this.visual.muzzle
-    this.group.add(this.visual.root)
-    if (team === 'blue') {
-      this.allyTag = createAllyTag(this.callsign)
-      this.group.add(this.allyTag.sprite)
+    this.pos.copy(spawn)
+    this.lastStuckPos.copy(spawn)
+    this.maxHp = this.hp = 100
+    this.invulnUntil = (opts?.spawnTime ?? 0) + 3.0 // 3-second spawn protection
+
+    // Face toward Mid_Courtyard on spawn
+    this.yaw = team === 'blue' ? Math.PI / 2 : -Math.PI / 2
+    this.aimYaw = this.yaw
+    this.desiredYaw = this.yaw
+    this.group.rotation.y = this.yaw
+
+    // Start at the team's own end of the assigned lane
+    const lanePts = LANE_WAYPOINTS[this.lane]
+    this.laneWpIdx = team === 'blue' ? 0 : lanePts.length - 1
+
+    if (!this.headless && scene) {
+      this.visual = createBotVisual(index, team)
+      this.muzzle = this.visual.muzzle
+      this.group.add(this.visual.root)
+      if (team === 'blue') {
+        this.allyTag = createAllyTag(this.callsign)
+        this.group.add(this.allyTag.sprite)
+      } else {
+        this.healthBar = createEnemyHealthBar()
+        this.group.add(this.healthBar.sprite)
+      }
+      scene.add(this.group)
     } else {
-      this.healthBar = createEnemyHealthBar()
-      this.group.add(this.healthBar.sprite)
+      this.muzzle = new THREE.Object3D()
+      this.muzzle.position.set(0, 1.35, 0.5)
+      this.group.add(this.muzzle)
     }
-    scene.add(this.group)
   }
 
   get alive() {
-    return this.state !== 'dead'
+    return this.state !== 'DEAD'
   }
 
-  /** True once, on the frame the dead body hits the ground. */
   consumeLanded(): boolean {
-    return this.visual.consumeLanded()
+    return this.visual?.consumeLanded() ?? false
   }
 
-  eyePos(): THREE.Vector3 {
-    return this.eye.set(this.pos.x, this.pos.y + 1.55, this.pos.z)
+  eyePos(out = this.eye): THREE.Vector3 {
+    const h = this.crouchPeek ? 1.32 : 1.55
+    return out.set(this.pos.x, this.pos.y + h, this.pos.z)
+  }
+
+  muzzleWorldPos(out = new THREE.Vector3()): THREE.Vector3 {
+    this.group.updateMatrixWorld(true)
+    this.muzzle.getWorldPosition(out)
+    // Guard against uninitialized zero-vector muzzle before async GLB attaches
+    if (out.distanceToSquared(this.pos) > 9 || out.y < this.pos.y + 0.3) {
+      out.set(
+        this.pos.x + Math.sin(this.yaw) * 0.45,
+        this.pos.y + (this.crouchPeek ? 1.15 : 1.36),
+        this.pos.z + Math.cos(this.yaw) * 0.45,
+      )
+    }
+    return out
   }
 
   /** Ray test against head sphere and body box. */
   hitTest(o: THREE.Vector3, d: THREE.Vector3, maxT: number): { t: number; head: boolean } | null {
     if (!this.alive) return null
-    const th = raySphere(o.x, o.y, o.z, d.x, d.y, d.z, this.pos.x, this.pos.y + HEAD_Y, this.pos.z, HEAD_R + 0.02)
+    const headY = this.crouchPeek ? HEAD_Y - 0.22 : HEAD_Y
+    const th = raySphere(o.x, o.y, o.z, d.x, d.y, d.z, this.pos.x, this.pos.y + headY, this.pos.z, HEAD_R + 0.02)
     const box: AABB = {
-      minX: this.pos.x - 0.3, maxX: this.pos.x + 0.3, minY: this.pos.y, maxY: this.pos.y + 1.42,
-      minZ: this.pos.z - 0.3, maxZ: this.pos.z + 0.3,
+      minX: this.pos.x - 0.32,
+      maxX: this.pos.x + 0.32,
+      minY: this.pos.y,
+      maxY: this.pos.y + (this.crouchPeek ? 1.22 : 1.44),
+      minZ: this.pos.z - 0.32,
+      maxZ: this.pos.z + 0.32,
     }
     const tb = rayAABB(o.x, o.y, o.z, d.x, d.y, d.z, box, maxT)
     if (th !== null && th <= maxT && (tb === null || th <= tb + 0.25)) return { t: th, head: true }
@@ -181,21 +321,35 @@ export class Bot {
     return null
   }
 
-  /** Returns true when this hit kills the bot. */
-  damage(amount: number, dir?: THREE.Vector3) {
+  /** Applies damage (respecting 3s spawn protection). Returns true if this hit kills the bot. */
+  damage(amount: number, dir?: THREE.Vector3, now?: number): boolean {
     if (!this.alive) return false
-    this.hp -= amount
-    this.hurt = true
-    this.lastDamagedAt = this.t
-    this.healthBar?.setRatio(this.hp / this.maxHp)
+    const clock = now ?? this.t
+    if (clock < this.invulnUntil) return false
+    const absorbed = this.armor > 0 ? Math.min(this.armor, amount * 0.4) : 0
+    this.armor = Math.max(0, this.armor - absorbed)
+    this.hp -= amount - absorbed
+    this.lastDamagedAt = clock
+    if (dir) this.lastHurtDir = dir.clone().negate().setY(0).normalize()
+    this.healthBar?.setRatio(Math.max(0, this.hp) / this.maxHp)
     if (this.hp <= 0) {
-      this.state = 'dead'
+      this.hp = 0
+      this.state = 'DEAD'
+      this.currentTargetId = null
+      this.canSeeTarget = false
       if (this.healthBar) this.healthBar.sprite.visible = false
       if (this.allyTag) this.allyTag.sprite.visible = false
-      this.visual.die(dir ?? null, this.yaw)
+      this.visual?.die(dir ?? null, this.yaw)
       return true
     }
     return false
+  }
+
+  heal(hpAmount: number, shieldAmount = 0) {
+    if (!this.alive) return
+    this.hp = Math.min(this.maxHp, this.hp + hpAmount)
+    this.armor = Math.min(50, this.armor + shieldAmount)
+    this.healthBar?.setRatio(this.hp / this.maxHp)
   }
 
   markFired() {
@@ -206,7 +360,15 @@ export class Bot {
     return this.alive && this.t - this.lastFiredAt < 3.0
   }
 
-  /** Updates floating enemy health bar visibility (LOS or recently damaged, never through walls). */
+  /** Sound stimulus: gunshots within 35m or explosions within 45m alert idle/roaming bots. */
+  hear(at: THREE.Vector3, maxRange = 35) {
+    if (!this.alive) return
+    if (this.pos.distanceToSquared(at) > maxRange * maxRange) return
+    this.heardPos = at.clone()
+    this.heardAt = this.t
+  }
+
+  /** Updates floating enemy health bar visibility (LOS-only, never through walls). */
   updateTeamIndicators(dt: number, playerEye: THREE.Vector3, colliders: AABB[]) {
     if (this.allyTag) {
       this.allyTag.sprite.visible = this.alive
@@ -222,514 +384,706 @@ export class Bot {
     if (this.losCheckT <= 0) {
       this.losCheckT = 0.08
       const dist = playerEye.distanceTo(this.eyePos())
-      this.visibleToPlayer = dist < 68 && lineOfSight(colliders, playerEye, this.eyePos())
+      this.visibleToPlayer = dist < 64 && lineOfSight(colliders, playerEye, this.eyePos())
     }
-    const recentlyDamaged = this.t - this.lastDamagedAt < 3.5
-    this.healthBar.sprite.visible = this.visibleToPlayer && (this.visibleToPlayer || recentlyDamaged)
+    this.healthBar.sprite.visible = this.visibleToPlayer
   }
 
-  /** A gunshot or footstep reached this bot; it reacts on its next update. */
-  hear(at: THREE.Vector3) {
-    if (!this.alive || this.state === 'engage' || this.state === 'cover') return
-    this.heard = at.clone()
-  }
-
-  // ---------- main update ----------
-
-  update(dt: number, ctx: BotContext) {
-    if (this.state === 'dead') {
-      this.visual.updateDead(dt)
-      return
-    }
-    this.t += dt
-    this.moved = false
-    if (this.reloadT > 0) {
-      this.reloadT -= dt
-      if (this.reloadT <= 0) this.mag = MAG
-    }
-    const toPlayer = this.tmp.subVectors(ctx.playerFeet, this.pos)
-    toPlayer.y = 0
-    const dist = toPlayer.length()
-    const aimYaw = Math.atan2(toPlayer.x, toPlayer.z)
-
-    if (this.team === 'blue') {
-      // Friendly Blue squadmates patrol the arena and hold mid without attacking the player
-      if (this.state === 'hold') {
-        this.holdT -= dt
-        this.lookYaw += Math.sin(this.t * 0.7) * 0.4 * dt
-        if (this.holdT <= 0) this.state = 'patrol'
-      } else {
-        this.patrol(dt, ctx)
-      }
-      this.unstick(dt, ctx)
-      this.yaw += wrap(this.lookYaw - this.yaw) * Math.min(1, dt * 9)
-      this.group.rotation.y = this.yaw
-      this.applyPosture(dt, this.lookYaw)
-      return
-    }
-
-    this.perceive(dt, ctx, dist, aimYaw)
-    this.listen(dt, ctx, dist)
-
-    switch (this.state) {
-      case 'hold':
-        this.holdT -= dt
-        this.lookYaw += Math.sin(this.t * 0.7) * 0.4 * dt
-        if (this.holdT <= 0) this.state = 'patrol'
-        break
-      case 'patrol':
-        this.patrol(dt, ctx)
-        break
-      case 'investigate':
-        this.investigate(dt, ctx)
-        break
-      case 'engage':
-        this.engage(dt, ctx, dist, aimYaw)
-        break
-      case 'cover':
-        this.takeCover(dt, ctx, dist)
-        break
-    }
-
-    this.unstick(dt, ctx)
-    this.yaw += wrap(this.lookYaw - this.yaw) * Math.min(1, dt * 9)
-    this.group.rotation.y = this.yaw
-    this.applyPosture(dt, aimYaw, dist)
-  }
-
-  /**
-   * Combat stance: when alert the bot widens its feet, drops its weight, hunches the torso forward,
-   * keeps a hand on the handguard and snaps its head toward whatever it is looking at.
-   */
-  private applyPosture(dt: number, aimYaw: number, dist = 0) {
-    const target = this.state === 'engage' || this.state === 'cover' ? 1 : this.state === 'investigate' ? 0.45 : 0
-    this.alertness += (target - this.alertness) * Math.min(1, dt * 9)
-    let headTarget = 0
-    if (this.canSee || this.state === 'engage') headTarget = Math.max(-1.2, Math.min(1.2, wrap(aimYaw - this.yaw)))
-    else if (this.state === 'hold' || this.scanT > 0) headTarget = Math.sin(this.t * 1.3) * 0.6
-    this.headYaw += (headTarget - this.headYaw) * Math.min(1, dt * 18)
-    this.animParity ^= 1
-    // Throttle distant bot skeletal animations beyond 30m to every 2nd frame for mobile 60 FPS
-    if (dist <= 30 || this.animParity === 0) {
-      this.visual.animate(dist > 30 ? dt * 2 : dt, {
-        moving: this.moved,
-        speed: this.moveSpeed,
-        phase: this.walkPhase,
-        alert: this.alertness,
-        headYaw: this.headYaw,
+  /** Syncs this bot into the shared EntityRegistry. */
+  syncToRegistry(registry: EntityRegistry) {
+    const existing = registry.get(this.id)
+    if (existing) {
+      existing.alive = this.alive
+      existing.health = this.hp
+      existing.armor = this.armor
+      existing.invulnUntil = this.invulnUntil
+      existing.position.copy(this.pos)
+      this.eyePos(existing.eyePosition)
+      existing.velocity.copy(this.vel)
+    } else {
+      registry.upsert({
+        id: this.id,
+        callsign: this.callsign,
+        team: this.team,
+        isBot: true,
+        alive: this.alive,
+        health: this.hp,
+        maxHealth: this.maxHp,
+        armor: this.armor,
+        invulnUntil: this.invulnUntil,
+        position: this.pos.clone(),
+        eyePosition: this.eyePos(new THREE.Vector3()),
+        velocity: this.vel.clone(),
+        bot: this,
       })
     }
   }
 
-  // ---------- senses ----------
-
-  private perceive(dt: number, ctx: BotContext, dist: number, aimYaw: number) {
-    this.sight -= dt
-    if (this.sight <= 0) {
-      this.sight = 0.12
-      let see = false
-      if (ctx.playerAlive && dist < 64) {
-        const inCone = Math.abs(wrap(aimYaw - this.yaw)) < 1.05
-        if (inCone || this.state === 'engage' || this.state === 'cover') {
-          see = lineOfSight(ctx.colliders, this.eyePos(), ctx.playerEye)
-        }
-      }
-      this.canSee = see
-    }
-    if (this.hurt) {
-      this.hurt = false
-      this.lastKnown.copy(ctx.playerFeet)
-      this.hasLastKnown = true
-      this.markSpotted(ctx)
-      this.seenFor = this.reaction + 0.05
-      if (this.state !== 'engage' && this.state !== 'cover') this.beginEngage()
-    }
-    if (this.canSee) {
-      this.lostFor = 0
-      this.seenFor += dt
-      this.lastKnown.copy(ctx.playerFeet)
-      this.hasLastKnown = true
-      if (this.seenFor > this.reaction) {
-        this.markSpotted(ctx)
-        if (this.state !== 'engage' && this.state !== 'cover') this.beginEngage()
-      }
-    } else {
-      this.seenFor = Math.max(0, this.seenFor - dt)
-      this.lostFor += dt
+  getDebugInfo(registry: EntityRegistry): BotDebugSnapshot {
+    const tgt = this.currentTargetId ? registry.get(this.currentTargetId) : null
+    return {
+      id: this.id,
+      callsign: this.callsign,
+      team: this.team,
+      state: this.state,
+      hp: Math.round(this.hp),
+      ammo: this.mag,
+      targetCallsign: tgt?.alive ? tgt.callsign : null,
+      pos: this.pos.clone(),
+      yaw: this.yaw,
+      path: this.path.slice(this.pathIdx),
+      lastSeen: this.t - this.lastSeenAt <= MEMORY_SEC ? this.lastSeenPos.clone() : null,
+      stuckRecoveries: this.stuckRecoveries,
     }
   }
 
-  private listen(dt: number, ctx: BotContext, dist: number) {
-    const idle = this.state === 'hold' || this.state === 'patrol' || this.state === 'investigate'
-    if (idle && !this.canSee && ctx.playerAlive && ctx.playerSpeed > 3.6 && dist < 16 && Math.random() < dt * 1.5) {
-      this.heard = ctx.playerFeet.clone()
-    }
-    if (this.heard) {
-      if (idle) this.beginInvestigate(ctx.nav.randomNear(this.heard.x, this.heard.z, 4), false)
-      this.heard = null
-    }
-    // react to what a teammate saw, after a short human-like delay
-    if (ctx.squad.version !== this.seenVersion) {
-      this.seenVersion = ctx.squad.version
-      if (ctx.squad.reporter !== this && idle && !this.canSee) this.respT = 0.3 + Math.random() * 0.8 + this.pos.distanceTo(ctx.squad.pos) / 60
-    }
-    if (this.respT >= 0) {
-      this.respT -= dt
-      if (this.respT < 0 && this.state !== 'engage' && this.state !== 'cover') this.respond(ctx)
-    }
-  }
+  // ==================== MAIN UPDATE ====================
 
-  private markSpotted(ctx: BotContext) {
-    const s = ctx.squad
-    if (s.reporter !== this || ctx.time - s.time > 1.5) {
-      s.pos.copy(ctx.playerFeet)
-      s.time = ctx.time
-      s.reporter = this
-      s.version += 1
-    }
-    this.seenVersion = s.version
-  }
-
-  private respond(ctx: BotContext) {
-    if (this.role === 'flanker' && this.round >= 1) {
-      const w = this.pickFlank(ctx)
-      if (w) {
-        this.beginInvestigate(w, true)
-        return
-      }
-    }
-    if (this.role === 'anchor' && this.round < 3 && Math.random() < 0.5) {
-      this.state = 'hold'
-      this.holdT = 4
-      this.lookYaw = Math.atan2(ctx.squad.pos.x - this.pos.x, ctx.squad.pos.z - this.pos.z)
+  update(dt: number, ctx: BotContext) {
+    if (this.state === 'DEAD') {
+      this.visual?.updateDead(dt)
       return
     }
-    this.beginInvestigate(ctx.nav.randomNear(ctx.squad.pos.x, ctx.squad.pos.z, 3), false)
-  }
+    this.t = ctx.time
+    const prevX = this.pos.x
+    const prevZ = this.pos.z
+    this.moved = false
+    this.tryingToMove = false
+    this.crouchPeek = false
+    this.padCd = Math.max(0, this.padCd - dt)
+    this.bombCd = Math.max(0, this.bombCd - dt)
+    this.shotCd = Math.max(0, this.shotCd - dt)
+    this.repathT = Math.max(0, this.repathT - dt)
 
-  /** A waypoint that approaches the player from a different angle than the bot who found them. */
-  private pickFlank(ctx: BotContext): THREE.Vector3 | null {
-    const sp = ctx.squad.pos
-    const ref = ctx.squad.reporter?.pos ?? this.pos
-    const refAng = Math.atan2(ref.x - sp.x, ref.z - sp.z)
-    let best: THREE.Vector3 | null = null
-    let bestScore = -Infinity
-    for (const w of ctx.waypoints) {
-      const d = w.distanceTo(sp)
-      if (d < 8 || d > 34) continue
-      const diff = Math.abs(wrap(Math.atan2(w.x - sp.x, w.z - sp.z) - refAng))
-      if (diff < 0.9) continue
-      const score = diff - d * 0.02 - this.pos.distanceTo(w) * 0.01
-      if (score > bestScore) {
-        bestScore = score
-        best = w
+    const prof = DIFFICULTY_PROFILES[ctx.difficulty]
+
+    // Reload timer
+    if (this.reloadT > 0) {
+      this.reloadT -= dt
+      if (this.reloadT <= 0) {
+        this.reloadT = 0
+        this.mag = MAG
       }
     }
-    return best ? best.clone() : null
-  }
 
-  // ---------- behaviours ----------
-
-  private beginEngage() {
-    this.state = 'engage'
-    this.phase = 'aim'
-    this.phaseT = 0.15 + Math.random() * 0.25
-    this.scanT = 0
-  }
-
-  private beginInvestigate(goal: THREE.Vector3, flank: boolean) {
-    this.state = 'investigate'
-    this.goal.copy(goal)
-    this.hasGoal = true
-    this.path = []
-    this.flankLeg = flank
-    this.scanT = 0
-  }
-
-  private patrol(dt: number, ctx: BotContext) {
-    if (!this.hasGoal || this.arrived()) {
-      // after a while the bots stop waiting and hunt toward where the player actually is
-      const hunt = ctx.time > 22 && Math.random() < 0.6
-      if (hunt) this.goal.copy(ctx.nav.randomNear(ctx.playerFeet.x, ctx.playerFeet.z, 10))
-      else {
-        const wp = ctx.waypoints[Math.floor(Math.random() * ctx.waypoints.length)]
-        this.goal.copy(wp)
-      }
-      this.hasGoal = true
-      this.path = []
+    // 10Hz AI perception & FSM decision tick
+    this.decisionT -= dt
+    if (this.decisionT <= 0) {
+      this.decisionT = 0.1
+      this.perceiveAndDecide(ctx, prof)
     }
-    this.follow(dt, 2.8, ctx)
-  }
 
-  private investigate(dt: number, ctx: BotContext) {
-    if (this.scanT > 0) {
-      this.scanT -= dt
-      this.lookYaw += 1.7 * dt
-      if (this.scanT <= 0) {
-        this.state = 'patrol'
-        this.hasGoal = false
-      }
-      return
+    // Per-frame execution: evasion, movement, combat, ground snap, animations
+    const target = this.currentTargetId ? ctx.registry.get(this.currentTargetId) ?? null : null
+    const targetValid = Boolean(target && target.alive && target.team !== this.team)
+    if (!targetValid) {
+      this.currentTargetId = null
+      this.canSeeTarget = false
+      this.trackTime = 0
     }
-    if (this.follow(dt, 3.9, ctx)) {
-      if (this.flankLeg) {
-        this.flankLeg = false
-        this.goal.copy(ctx.nav.randomNear(ctx.squad.pos.x, ctx.squad.pos.z, 3))
-        this.path = []
-      } else {
-        this.scanT = 1.8 + Math.random()
+
+    // Evade incoming enemy bombs immediately
+    const evaded = this.evadeBombs(dt, ctx)
+
+    if (!evaded) {
+      switch (this.state) {
+        case 'ENGAGE':
+          this.execEngage(dt, ctx, targetValid ? target! : null, prof)
+          break
+        case 'TAKE_COVER':
+          this.execTakeCover(dt, ctx, targetValid ? target! : null)
+          break
+        case 'RETREAT':
+        case 'PICKUP':
+        case 'FLANK':
+        case 'REGROUP':
+        case 'ROAM':
+          this.execNavigate(dt, ctx)
+          break
       }
     }
+
+    // Vertical physics + ground snap to Walkable_Floors + jump-pad links
+    this.stepVertical(dt, ctx)
+
+    // Keep strictly inside playable island bounds & out of enemy spawn bay (no spawn-camping)
+    this.pos.x = THREE.MathUtils.clamp(this.pos.x, ARENA_BOUNDS.minX + 1, ARENA_BOUNDS.maxX - 1)
+    this.pos.z = THREE.MathUtils.clamp(this.pos.z, ARENA_BOUNDS.minZ + 1, ARENA_BOUNDS.maxZ - 1)
+    if (this.team === 'red' && this.pos.x < -28.5) this.pos.x = -28.5
+    if (this.team === 'blue' && this.pos.x > 28.5) this.pos.x = 28.5
+
+    // Stuck detection (only while intentionally moving)
+    this.checkStuck(dt, ctx)
+
+    // Measure actual displacement for velocity & walk animation
+    const dx = this.pos.x - prevX
+    const dz = this.pos.z - prevZ
+    const stepDist = Math.hypot(dx, dz)
+    this.vel.set(dt > 1e-4 ? dx / dt : 0, this.vy, dt > 1e-4 ? dz / dt : 0)
+    this.moveSpeed = dt > 1e-4 ? stepDist / dt : 0
+    this.moved = this.moveSpeed > 0.35
+    if (this.moved) this.walkPhase += dt * (this.moveSpeed * 2.15)
+
+    // Smooth aim & body rotation (no instant snapping or jittering)
+    this.aimYaw += wrap(this.desiredYaw - this.aimYaw) * Math.min(1, dt * prof.aimSpeed)
+    this.yaw += wrap(this.aimYaw - this.yaw) * Math.min(1, dt * 10)
+    this.group.rotation.y = this.yaw
+
+    this.applyPosture(dt)
   }
 
-  private engage(dt: number, ctx: BotContext, dist: number, aimYaw: number) {
-    if (!this.canSee) {
-      // lost sight: push toward the last known spot, then search or ambush from cover
-      this.lookYaw = this.hasLastKnown ? Math.atan2(this.lastKnown.x - this.pos.x, this.lastKnown.z - this.pos.z) : this.lookYaw
-      if (this.lostFor > 1.1) {
-        if (Math.random() < 0.35 && this.startCover(ctx, 'ambush')) return
-        this.beginInvestigate(ctx.nav.randomNear(this.lastKnown.x, this.lastKnown.z, 2.5), false)
-        return
-      }
-      this.goal.copy(this.lastKnown)
-      this.hasGoal = true
-      this.follow(dt, 2.6, ctx, false)
-      return
-    }
+  // ==================== 10Hz PERCEPTION & FSM ====================
 
-    this.lookYaw = aimYaw
-    if (this.hp < this.maxHp * 0.35 && !this.retreated && this.startCover(ctx, 'retreat')) return
-    if (this.mag <= 0 && this.reloadT <= 0) {
-      this.reloadT = 2.3
-      if (this.startCover(ctx, 'reload')) return
-    }
+  private perceiveAndDecide(ctx: BotContext, prof: DiffProfile) {
+    const enemies = ctx.registry.livingEnemiesOf(this.team)
+    const myEye = this.eyePos()
+    const myIntel = this.team === 'blue' ? ctx.blueIntel : ctx.redIntel
 
-    switch (this.phase) {
-      case 'aim':
-        this.phaseT -= dt
-        if (this.phaseT <= 0) {
-          this.phase = 'burst'
-          this.burstLeft = 3 + Math.floor(Math.random() * 3)
-          this.shotCd = 0
-        }
-        break
-      case 'burst':
-        this.shotCd -= dt
-        if (this.mag <= 0 || this.reloadT > 0) {
-          this.burstLeft = 0
-        } else if (this.shotCd <= 0 && this.burstLeft > 0) {
-          this.fire(ctx, dist)
-          this.shotCd = 0.11
-          this.burstLeft -= 1
-          this.mag -= 1
-        }
-        if (this.burstLeft <= 0) {
-          this.phase = 'move'
-          this.phaseT = Math.max(0.35, 1.0 - this.round * 0.07) * (0.6 + Math.random() * 0.8)
-          this.pickMove(dist)
-        }
-        break
-      case 'move':
-        this.phaseT -= dt
-        this.moveInCombat(dt, ctx, dist)
-        if (this.phaseT <= 0) {
-          this.phase = 'aim'
-          this.phaseT = 0.1 + Math.random() * 0.25
-        }
-        break
-    }
-  }
-
-  private pickMove(dist: number) {
-    if (dist > (this.role === 'anchor' ? 28 : 20) || (this.role === 'rusher' && dist > 10 && Math.random() < 0.6)) this.moveMode = 'advance'
-    else if (dist < 6.5) this.moveMode = 'back'
-    else {
-      this.moveMode = 'strafe'
-      if (Math.random() < 0.6) this.strafeDir = -this.strafeDir
-    }
-  }
-
-  private moveInCombat(dt: number, ctx: BotContext, dist: number) {
-    const nx = (ctx.playerFeet.x - this.pos.x) / (dist || 1)
-    const nz = (ctx.playerFeet.z - this.pos.z) / (dist || 1)
-    if (this.moveMode === 'advance') {
-      this.goal.copy(ctx.playerFeet)
-      this.hasGoal = true
-      this.follow(dt, 3.4, ctx, false)
-      return
-    }
-    let dx = -nz * this.strafeDir
-    let dz = nx * this.strafeDir
-    let speed = 3.1
-    if (this.moveMode === 'back') {
-      dx = -nx * 0.8 + dx * 0.5
-      dz = -nz * 0.8 + dz * 0.5
-      speed = 3.4
-    }
-    const l = Math.hypot(dx, dz) || 1
-    dx /= l
-    dz /= l
-    if (ctx.nav.isBlocked(this.pos.x + dx * 0.9, this.pos.z + dz * 0.9)) {
-      this.strafeDir = -this.strafeDir
-      return
-    }
-    this.step(dx, dz, speed, dt, ctx)
-  }
-
-  private fire(ctx: BotContext, dist: number) {
-    // standing still is far more accurate than shooting on the move
-    const stationary = this.phase === 'burst'
-    const acc = 0.3 + this.round * 0.05
-    let p = acc * Math.max(0.15, 1 - dist / 62) * (stationary ? 1.2 : 0.55)
-    if (ctx.playerSpeed > 3) p *= 0.7
-    const hit = Math.random() < p
-    const from = new THREE.Vector3()
-    this.muzzle.getWorldPosition(from)
-    const to = ctx.playerEye.clone()
-    if (!hit) {
-      to.x += (Math.random() - 0.5) * 2.4
-      to.y += (Math.random() - 0.5) * 1.4
-      to.z += (Math.random() - 0.5) * 2.4
-    }
-    const dmg = 7 + Math.floor(Math.random() * 5) + (Math.random() < 0.06 ? 12 : 0)
-    ctx.onShot(this, hit, dmg, from, to)
-  }
-
-  // ---------- cover ----------
-
-  private pickCover(ctx: BotContext): THREE.Vector3 | null {
-    const near = ctx.nav.coverPoints
-      .map((c) => ({ c, d: c.distanceTo(this.pos) }))
-      .filter((e) => e.d < 22 && e.c.distanceTo(ctx.playerFeet) > 5)
-      .sort((a, b) => a.d - b.d)
-      .slice(0, 22)
-    const probe = new THREE.Vector3()
-    let best: THREE.Vector3 | null = null
+    let bestVisible: CombatEntity | null = null
     let bestScore = Infinity
-    for (const { c, d } of near) {
-      probe.set(c.x, 1.3, c.z)
-      if (lineOfSight(ctx.colliders, probe, ctx.playerEye)) continue
-      const score = d + (c.distanceTo(ctx.playerFeet) < 10 ? 6 : 0)
-      if (score < bestScore) {
-        bestScore = score
-        best = c
+    let visibleCount = 0
+
+    // Evaluate living enemies within 60m & 110° FOV cone using staggered raycast budget
+    for (const e of enemies) {
+      const dist = myEye.distanceTo(e.eyePosition)
+      if (dist > VISION_RANGE) continue
+
+      const toYaw = Math.atan2(e.position.x - this.pos.x, e.position.z - this.pos.z)
+      const angle = Math.abs(wrap(toYaw - this.yaw))
+      // Engaged bots have slightly wider peripheral awareness (85°), roaming uses strict 55° (110° cone)
+      const halfCone = this.state === 'ENGAGE' && e.id === this.currentTargetId ? 1.48 : VISION_HALF_CONE
+      if (angle > halfCone) continue
+
+      // Spend 1 raycast from shared per-frame budget (20/frame max)
+      if (ctx.rayBudget.remaining <= 0) break
+      ctx.rayBudget.remaining -= 1
+
+      if (lineOfSight(ctx.colliders, myEye, e.eyePosition)) {
+        visibleCount += 1
+        myIntel.report(e.id, e.position, ctx.time, this.id)
+        // Prioritize closest, low-HP, and non-spawn-protected enemies
+        const protectedPenalty = ctx.time < e.invulnUntil ? 35 : 0
+        const lowHpBonus = (1 - e.health / Math.max(1, e.maxHealth)) * 12
+        const score = dist - lowHpBonus + protectedPenalty
+        if (score < bestScore) {
+          bestScore = score
+          bestVisible = e
+        }
       }
     }
-    return best ? best.clone() : null
-  }
 
-  private startCover(ctx: BotContext, why: 'retreat' | 'reload' | 'ambush'): boolean {
-    const c = this.pickCover(ctx)
-    if (!c) return false
-    this.coverPoint = c
-    this.goal.copy(c)
-    this.hasGoal = true
-    this.path = []
-    this.state = 'cover'
-    if (why === 'retreat') {
-      this.retreated = true
-      this.coverT = 2.5 + Math.random() * 1.5
-    } else if (why === 'ambush') this.coverT = 2 + Math.random() * 2
-    else this.coverT = 0.4
-    return true
-  }
+    if (bestVisible) {
+      if (bestVisible.id !== this.currentTargetId) {
+        this.currentTargetId = bestVisible.id
+        this.seenFor = 0
+        this.trackTime = 0
+        this.reactionDelay =
+          prof.reactionMin + Math.random() * Math.max(0.01, prof.reactionMax - prof.reactionMin)
+      }
+      this.canSeeTarget = true
+      this.seenFor += 0.1
+      this.trackTime += 0.1
+      this.lastSeenPos.copy(bestVisible.position)
+      this.lastSeenAt = ctx.time
+    } else {
+      this.canSeeTarget = false
+      this.seenFor = Math.max(0, this.seenFor - 0.15)
+      this.trackTime = Math.max(0, this.trackTime - 0.2)
+    }
 
-  private takeCover(dt: number, ctx: BotContext, dist: number) {
-    if (this.coverPoint && this.pos.distanceTo(this.coverPoint) > 0.9) {
-      this.follow(dt, 4.3, ctx)
+    // If just shot from behind/flank and we don't see anyone, turn toward incoming fire!
+    if (!bestVisible && this.lastHurtDir && ctx.time - this.lastDamagedAt < 0.6) {
+      this.desiredYaw = Math.atan2(this.lastHurtDir.x, this.lastHurtDir.z)
+      this.lastHurtDir = null
+    }
+
+    // --- Tactical Bomb Decision (max 1 per 12s per bot) ---
+    if (this.bombCd <= 0 && ctx.onThrowBomb) {
+      // 1) Cluster of 2+ enemies near our visible target
+      if (bestVisible) {
+        const d = this.pos.distanceTo(bestVisible.position)
+        if (d >= 7 && d <= 26) {
+          let cluster = 0
+          for (const e of enemies) {
+            if (e.position.distanceTo(bestVisible.position) <= 6.0) cluster += 1
+          }
+          if (cluster >= 2 || visibleCount >= 2) {
+            this.throwBombAt(ctx, bestVisible.position)
+          }
+        }
+      }
+      // 2) Enemy just ducked behind cover (last seen 0.4s..2.5s ago, 8..24m away)
+      else if (ctx.time - this.lastSeenAt >= 0.4 && ctx.time - this.lastSeenAt <= 2.5) {
+        const d = this.pos.distanceTo(this.lastSeenPos)
+        if (d >= 8 && d <= 24) {
+          this.throwBombAt(ctx, this.lastSeenPos)
+        }
+      }
+    }
+
+    // --- 7-State Tactical Transitions ---
+    const lowHp = this.hp < this.maxHp * 0.38
+    const needReload = this.mag === 0 || (this.reloadT > 0)
+    const canSafeReload = this.mag <= Math.floor(MAG * 0.3) && !this.canSeeTarget
+
+    // 1. RETREAT if low HP -> seek nearest ready medkit/shield or cover
+    if (lowHp && this.state !== 'RETREAT') {
+      const med = this.findNearestPickup(ctx, ['medkit', 'chest'], 32)
+      if (med) {
+        this.enterState('RETREAT', med.pos, ctx)
+        return
+      }
+      if (bestVisible) {
+        const cov = ctx.nav.findCoverFrom(this.pos, bestVisible.eyePosition, ctx.colliders, 18)
+        if (cov) {
+          this.coverPoint = cov
+          this.coverTimer = 2.0
+          this.enterState('TAKE_COVER', cov, ctx)
+          return
+        }
+      }
+    }
+
+    // 2. TAKE_COVER if empty mag / reloading while in combat
+    if (needReload && this.canSeeTarget && bestVisible && this.state !== 'TAKE_COVER') {
+      const cov = ctx.nav.findCoverFrom(this.pos, bestVisible.eyePosition, ctx.colliders, 14)
+      if (cov) {
+        this.coverPoint = cov
+        this.coverTimer = 1.6
+        this.startReload()
+        this.enterState('TAKE_COVER', cov, ctx)
+        return
+      }
+    }
+
+    // Reload safely when out of sight and mag <= 30% (never reload in open above 30%)
+    if (canSafeReload && this.reloadT <= 0) {
+      this.startReload()
+    }
+
+    // Hold TAKE_COVER until reloaded or timer expires
+    if (this.state === 'TAKE_COVER') {
+      this.coverTimer -= 0.1
+      if (this.coverTimer > 0 && (this.reloadT > 0 || lowHp)) return
+    }
+
+    // 3. ENGAGE if we see a living enemy
+    if (bestVisible) {
+      this.state = 'ENGAGE'
       return
     }
-    // hidden: reload, wait, then peek back out
-    this.lookYaw = this.hasLastKnown ? Math.atan2(this.lastKnown.x - this.pos.x, this.lastKnown.z - this.pos.z) : this.lookYaw
-    if (this.mag <= 0 && this.reloadT <= 0) this.reloadT = 2.3
-    this.coverT -= dt
-    if (this.canSee && dist < 14) {
-      this.beginEngage()
+
+    // 4. Memory push / FLANK toward enemy's last seen position for 4 seconds
+    const hasMemory = ctx.time - this.lastSeenAt <= MEMORY_SEC
+    if (hasMemory) {
+      if (this.role === 'flanker' && this.state !== 'FLANK') {
+        const flankTarget = this.pickFlankPoint(this.lastSeenPos, ctx)
+        this.enterState('FLANK', flankTarget, ctx)
+        return
+      }
+      if (this.state !== 'FLANK' || this.pathIdx >= this.path.length) {
+        this.enterState('FLANK', this.lastSeenPos, ctx)
+      }
       return
     }
-    if (this.coverT <= 0 && this.reloadT <= 0) {
-      this.coverPoint = null
-      if (this.canSee) this.beginEngage()
-      else this.beginInvestigate(ctx.nav.randomNear(this.lastKnown.x, this.lastKnown.z, 2), false)
+
+    // 5. Hearing: turn toward & investigate recent gunshot (35m) or explosion (45m)
+    if (this.heardPos && ctx.time - this.heardAt <= 3.0) {
+      const hp = this.heardPos
+      this.heardPos = null
+      this.enterState('FLANK', ctx.nav.randomNear(hp.x, hp.z, 3), ctx)
+      return
+    }
+
+    // 6. Team Intel: respond to teammate's recent enemy sighting
+    const sightings = myIntel.recent(ctx.time, 3.0)
+    if (sightings.length > 0 && this.state === 'ROAM') {
+      let nearest = sightings[0]
+      let bestD = this.pos.distanceTo(nearest.pos)
+      for (const s of sightings) {
+        const d = this.pos.distanceTo(s.pos)
+        if (d < bestD) {
+          bestD = d
+          nearest = s
+        }
+      }
+      if (bestD < 36) {
+        this.enterState('FLANK', ctx.nav.randomNear(nearest.pos.x, nearest.pos.z, 3.5), ctx)
+        return
+      }
+    }
+
+    // 7. PICKUP: grab nearby medkit/shield/ammo when hurt or low on mag
+    if (this.hp < 78 || this.mag < 12) {
+      const pick = this.findNearestPickup(ctx, ['medkit', 'chest', 'pod', 'ammo'], 16)
+      if (pick) {
+        if (this.state !== 'PICKUP') this.enterState('PICKUP', pick.pos, ctx)
+        return
+      }
+    }
+
+    // 8. REGROUP: if isolated > 28m from all living teammates, move toward nearest teammate
+    const mates = ctx.registry.livingTeammatesOf(this.team, this.id)
+    if (mates.length > 0 && this.state === 'ROAM') {
+      let minMateD = Infinity
+      let closestMate: CombatEntity | null = null
+      for (const m of mates) {
+        const d = this.pos.distanceTo(m.position)
+        if (d < minMateD) {
+          minMateD = d
+          closestMate = m
+        }
+      }
+      if (closestMate && minMateD > 28) {
+        this.enterState('REGROUP', closestMate.position, ctx)
+        return
+      }
+    }
+
+    // 9. Default: ROAM along assigned 2-1-2 tactical lane (Left / Mid / Right)
+    if (this.state !== 'ROAM' || this.pathIdx >= this.path.length) {
+      const wp = this.nextLaneWaypoint()
+      this.enterState('ROAM', wp, ctx)
     }
   }
 
-  // ---------- movement ----------
-
-  private arrived() {
-    return this.hasGoal && this.pos.distanceTo(this.goal) < 1.2
-  }
-
-  /** Walk the A* path to the goal. Returns true on arrival. */
-  private follow(dt: number, speed: number, ctx: BotContext, face = true): boolean {
-    if (!this.hasGoal) return true
-    if (this.pos.distanceTo(this.goal) < 1.0) return true
-    this.repathT -= dt
-    if (this.path.length === 0 || this.repathT <= 0) {
-      this.path = ctx.nav.findPath(this.pos, this.goal)
+  private enterState(next: BotState, dest: THREE.Vector3, ctx: BotContext) {
+    this.state = next
+    const safeDest = this.clampNoSpawnCamp(dest)
+    if (this.repathT <= 0 || this.pathIdx >= this.path.length) {
+      this.path = ctx.nav.findPath(this.pos, safeDest)
       this.pathIdx = 0
-      this.repathT = 0.7 + Math.random() * 0.5
-      if (this.path.length === 0) return true
+      this.repathT = 0.45
     }
-    let next = this.path[this.pathIdx]
-    while (next && Math.hypot(next.x - this.pos.x, next.z - this.pos.z) < 0.7) {
-      this.pathIdx += 1
-      next = this.path[this.pathIdx]
+  }
+
+  private clampNoSpawnCamp(p: THREE.Vector3): THREE.Vector3 {
+    const out = p.clone()
+    if (this.team === 'red' && out.x < -27) out.x = -27
+    if (this.team === 'blue' && out.x > 27) out.x = 27
+    return out
+  }
+
+  private nextLaneWaypoint(): THREE.Vector3 {
+    const pts = LANE_WAYPOINTS[this.lane]
+    const cur = pts[this.laneWpIdx % pts.length]
+    if (this.pos.distanceTo(cur) < 3.5) {
+      // Advance back & forth along our assigned lane so teams naturally meet in Mid / Lanes
+      if (this.team === 'blue') {
+        this.laneWpIdx = this.laneWpIdx >= pts.length - 1 ? 1 : this.laneWpIdx + 1
+      } else {
+        this.laneWpIdx = this.laneWpIdx <= 0 ? pts.length - 2 : this.laneWpIdx - 1
+      }
     }
-    if (!next) return true
-    const dx = next.x - this.pos.x
-    const dz = next.z - this.pos.z
-    const l = Math.hypot(dx, dz) || 1
-    if (face) this.lookYaw = Math.atan2(dx, dz)
-    this.step(dx / l, dz / l, speed, dt, ctx)
+    return pts[this.laneWpIdx % pts.length]
+  }
+
+  private pickFlankPoint(enemyPos: THREE.Vector3, ctx: BotContext): THREE.Vector3 {
+    const offsetZ = enemyPos.z >= 0 ? -10 : 10
+    return ctx.nav.randomNear(enemyPos.x, THREE.MathUtils.clamp(enemyPos.z + offsetZ, -30, 30), 4)
+  }
+
+  private findNearestPickup(ctx: BotContext, kinds: PickupSpot['kind'][], maxDist: number): PickupSpot | null {
+    let best: PickupSpot | null = null
+    let bestD = maxDist
+    for (const p of ctx.pickups) {
+      if (!p.ready || !kinds.includes(p.kind)) continue
+      const d = this.pos.distanceTo(p.pos)
+      if (d < bestD) {
+        bestD = d
+        best = p
+      }
+    }
+    return best
+  }
+
+  private startReload() {
+    if (this.reloadT > 0 || this.mag >= MAG) return
+    this.reloadT = 1.65
+    this.burstLeft = 0
+  }
+
+  private throwBombAt(ctx: BotContext, targetPos: THREE.Vector3) {
+    this.bombCd = BOMB_COOLDOWN
+    const from = this.eyePos(new THREE.Vector3())
+    ctx.onThrowBomb?.(this, from, targetPos.clone())
+  }
+
+  // ==================== PER-FRAME EXECUTION ====================
+
+  private evadeBombs(dt: number, ctx: BotContext): boolean {
+    for (const b of ctx.activeBombs) {
+      if (b.team === this.team) continue
+      const d = this.pos.distanceTo(b.pos)
+      if (d < 7.5 && b.fuse > 0.05) {
+        const away = this.tmp.subVectors(this.pos, b.pos).setY(0)
+        if (away.lengthSq() < 0.01) away.set(1, 0, 0)
+        away.normalize()
+        this.moveDir(away, 5.2, dt, ctx)
+        this.desiredYaw = Math.atan2(away.x, away.z)
+        return true
+      }
+    }
     return false
   }
 
-  private step(dx: number, dz: number, speed: number, dt: number, ctx: BotContext) {
-    // keep a little distance from teammates
-    let sx = 0
-    let sz = 0
-    for (const o of ctx.bots) {
-      if (o === this || !o.alive) continue
-      const ox = this.pos.x - o.pos.x
-      const oz = this.pos.z - o.pos.z
-      const d2 = ox * ox + oz * oz
-      if (d2 < 2.2 && d2 > 1e-4) {
-        sx += ox / d2
-        sz += oz / d2
-      }
+  private execNavigate(dt: number, ctx: BotContext) {
+    if (this.pathIdx >= this.path.length) return
+    const wp = this.path[this.pathIdx]
+    const to = this.tmp.subVectors(wp, this.pos)
+    to.y = 0
+    const d = to.length()
+    if (d < 0.9) {
+      this.pathIdx += 1
+      return
     }
-    const mx = dx + sx * 0.6
-    const mz = dz + sz * 0.6
-    const l = Math.hypot(mx, mz) || 1
-    this.pos.x += (mx / l) * speed * dt
-    this.pos.z += (mz / l) * speed * dt
-    resolveCircle(this.pos, 0.36, 0, ctx.colliders)
-    this.pos.x = Math.max(-31, Math.min(31, this.pos.x))
-    this.pos.z = Math.max(-31, Math.min(31, this.pos.z))
-    this.walkPhase += dt * speed * 3.2
-    this.moved = true
-    this.moveSpeed = speed
+    to.divideScalar(d)
+    const speed = this.state === 'RETREAT' ? 5.1 : this.state === 'FLANK' ? 4.8 : 4.35
+    this.moveDir(to, speed, dt, ctx)
+
+    // Pre-aim last seen enemy if within 4s memory, otherwise look where we're walking
+    if (ctx.time - this.lastSeenAt <= MEMORY_SEC && this.pos.distanceTo(this.lastSeenPos) < 24) {
+      this.desiredYaw = Math.atan2(this.lastSeenPos.x - this.pos.x, this.lastSeenPos.z - this.pos.z)
+    } else {
+      this.desiredYaw = Math.atan2(to.x, to.z)
+    }
   }
 
-  private unstick(dt: number, ctx: BotContext) {
-    this.stuckT += dt
-    if (this.stuckT < 0.8) return
-    if (this.moved && this.pos.distanceTo(this.lastCheck) < 0.3) {
-      this.path = []
-      this.strafeDir = -this.strafeDir
-      if (this.state === 'patrol') this.hasGoal = false
-      this.repathT = 0
-      this.pos.add(ctx.nav.randomNear(this.pos.x, this.pos.z, 1).sub(this.pos).multiplyScalar(0.3))
+  private execTakeCover(dt: number, ctx: BotContext, target: CombatEntity | null) {
+    if (this.coverPoint && this.pos.distanceTo(this.coverPoint) > 1.0) {
+      this.execNavigate(dt, ctx)
+    } else {
+      this.crouchPeek = true
+      if (target) {
+        this.desiredYaw = Math.atan2(target.position.x - this.pos.x, target.position.z - this.pos.z)
+      }
     }
-    this.lastCheck.copy(this.pos)
-    this.stuckT = 0
+  }
+
+  private execEngage(dt: number, ctx: BotContext, target: CombatEntity | null, prof: DiffProfile) {
+    if (!target || !target.alive) {
+      this.state = 'ROAM'
+      return
+    }
+
+    const toTarget = this.tmp.subVectors(target.position, this.pos)
+    toTarget.y = 0
+    const dist = toTarget.length() || 0.001
+    this.desiredYaw = Math.atan2(toTarget.x, toTarget.z)
+
+    // Combat strafing & crouch-peeking
+    this.strafeSwitchT -= dt
+    if (this.strafeSwitchT <= 0) {
+      this.strafeDir = -this.strafeDir
+      this.strafeSwitchT = 0.7 + Math.random() * 1.1
+    }
+
+    const dirX = toTarget.x / dist
+    const dirZ = toTarget.z / dist
+    const perpX = -dirZ * this.strafeDir
+    const perpZ = dirX * this.strafeDir
+
+    // Close in if far (>26m), back off if too close (<5m), otherwise strafe left/right
+    const move = this.tmp2.set(perpX, 0, perpZ)
+    if (dist > 26) {
+      move.x += dirX * 0.65
+      move.z += dirZ * 0.65
+    } else if (dist < 5.5) {
+      move.x -= dirX * 0.6
+      move.z -= dirZ * 0.6
+    }
+    move.normalize()
+
+    // Crouch-peek briefly during bursts at medium/long range
+    this.crouchPeek = dist > 11 && this.burstLeft > 0 && this.role === 'anchor'
+    const strafeSpeed = this.crouchPeek ? 1.6 : 3.2
+    this.moveDir(move, strafeSpeed, dt, ctx)
+
+    // Reload if empty
+    if (this.mag <= 0) {
+      this.startReload()
+      return
+    }
+
+    // Fire only when: LOS confirmed, reaction delay passed, aim aligned within 22°, not reloading, target unprotected
+    const aimErr = Math.abs(wrap(this.desiredYaw - this.aimYaw))
+    if (
+      this.canSeeTarget &&
+      this.reloadT <= 0 &&
+      this.seenFor >= this.reactionDelay &&
+      aimErr < 0.38 &&
+      this.shotCd <= 0 &&
+      ctx.time >= target.invulnUntil
+    ) {
+      this.fireAt(ctx, target, dist, prof)
+    }
+  }
+
+  private fireAt(ctx: BotContext, target: CombatEntity, dist: number, prof: DiffProfile) {
+    // Hard anti-wallhack guard: verify real LOS right before firing
+    const myEye = this.eyePos()
+    if (!lineOfSight(ctx.colliders, myEye, target.eyePosition)) {
+      this.canSeeTarget = false
+      return
+    }
+
+    if (this.burstLeft <= 0) this.burstLeft = 3 + Math.floor(Math.random() * 3)
+    this.mag -= 1
+    this.burstLeft -= 1
+    this.shotCd = this.burstLeft > 0 ? prof.burstInterval : prof.burstInterval + 0.22 + Math.random() * 0.18
+    this.markFired()
+
+    // Human-like accuracy: error shrinks as bot tracks the same target longer; drops when moving/jumping/hurt
+    const trackBonus = Math.min(0.45, this.trackTime * 0.18)
+    const movePenalty = this.moved ? 0.025 : 0
+    const airPenalty = !this.onGround ? 0.06 : 0
+    const flinchPenalty = ctx.time - this.lastDamagedAt < 0.35 ? 0.035 : 0
+    const spread = Math.max(0.012, prof.baseSpread * (1 - trackBonus) + movePenalty + airPenalty + flinchPenalty)
+
+    // Distance-scaled hit probability
+    const hitProb = THREE.MathUtils.clamp(0.86 - dist * 0.0085 - spread * 4.2, 0.14, 0.9)
+    const hit = Math.random() < hitProb
+    const headshot = hit && Math.random() < prof.hsChance
+    const baseDmg = headshot ? 36 : 16
+    const damage = Math.round(baseDmg * prof.damageMul)
+
+    const from = this.muzzleWorldPos()
+    const to = target.eyePosition.clone()
+    if (!hit) {
+      // Visible near-miss tracer
+      const miss = Math.max(0.55, dist * spread * 1.4)
+      to.x += (Math.random() - 0.5) * miss * 2
+      to.y += (Math.random() - 0.5) * miss * 1.2
+      to.z += (Math.random() - 0.5) * miss * 2
+    } else if (!headshot) {
+      to.y -= 0.35
+    }
+
+    ctx.onShot(this, target, hit, headshot, damage, from, to)
+  }
+
+  // ==================== MOVEMENT, SEPARATION & STUCK RECOVERY ====================
+
+  private moveDir(dir: THREE.Vector3, speed: number, dt: number, ctx: BotContext) {
+    this.tryingToMove = true
+    let vx = dir.x * speed
+    let vz = dir.z * speed
+
+    // Separation steering from all other living entities within 1.25m so bots never clump
+    for (const other of ctx.registry.all()) {
+      if (!other.alive || other.id === this.id) continue
+      const ox = this.pos.x - other.position.x
+      const oz = this.pos.z - other.position.z
+      const d2 = ox * ox + oz * oz
+      if (d2 > 0.0001 && d2 < 1.25 * 1.25) {
+        const d = Math.sqrt(d2)
+        const push = ((1.25 - d) / 1.25) * 3.8
+        vx += (ox / d) * push
+        vz += (oz / d) * push
+      }
+    }
+
+    this.pos.x += vx * dt
+    this.pos.z += vz * dt
+    resolveCircle(this.pos, BOT_RADIUS, this.pos.y, ctx.colliders)
+  }
+
+  private stepVertical(dt: number, ctx: BotContext) {
+    // Only trigger jump pads intentionally when navigating near a jump-pad link
+    if (this.onGround && this.padCd <= 0 && ctx.jumpPads && this.state === 'FLANK') {
+      for (const pad of ctx.jumpPads) {
+        const dx = this.pos.x - pad.pos.x
+        const dz = this.pos.z - pad.pos.z
+        if (dx * dx + dz * dz <= pad.radius * pad.radius && Math.abs(this.pos.y - pad.pos.y) < 1.2) {
+          this.vy = pad.launchY * 0.85
+          this.onGround = false
+          this.padCd = 3.0
+          break
+        }
+      }
+    }
+
+    if (!this.onGround) {
+      this.vy -= 20.3 * dt
+      this.pos.y += this.vy * dt
+    }
+
+    const ground = groundHeight(
+      this.pos.x,
+      this.pos.z,
+      BOT_RADIUS,
+      this.pos.y,
+      ctx.colliders,
+      ctx.walkableMeshes,
+    )
+    if (this.pos.y <= ground + 0.04) {
+      this.pos.y = ground
+      this.vy = 0
+      this.onGround = true
+    } else if (this.onGround && this.pos.y - ground <= 0.65) {
+      // Smooth stair/ramp descent without floating
+      this.pos.y = ground
+    } else {
+      this.onGround = false
+    }
+  }
+
+  private checkStuck(dt: number, ctx: BotContext) {
+    if (!this.tryingToMove) {
+      this.stuckClock = 0
+      this.lastStuckPos.copy(this.pos)
+      return
+    }
+    this.stuckClock += dt
+    if (this.stuckClock < 2.0) return
+    const movedDist = Math.hypot(this.pos.x - this.lastStuckPos.x, this.pos.z - this.lastStuckPos.z)
+    this.lastStuckPos.copy(this.pos)
+    this.stuckClock = 0
+
+    if (movedDist < 0.5) {
+      this.stuckStrikes += 1
+      if (this.stuckStrikes >= 2) {
+        // Teleport to nearest walkable navmesh point & advance lane waypoint
+        const safe = ctx.nav.nearestWalkable(this.pos)
+        this.pos.x = safe.x
+        this.pos.z = safe.z
+        this.pos.y = groundHeight(safe.x, safe.z, BOT_RADIUS, this.pos.y, ctx.colliders, ctx.walkableMeshes)
+        this.stuckRecoveries += 1
+        this.stuckStrikes = 0
+      }
+      const nextWp = this.nextLaneWaypoint()
+      this.path = ctx.nav.findPath(this.pos, ctx.nav.randomNear(nextWp.x, nextWp.z, 3))
+      this.pathIdx = 0
+      this.repathT = 0.6
+    } else {
+      this.stuckStrikes = 0
+    }
+  }
+
+  private applyPosture(dt: number) {
+    if (!this.visual) return
+    const targetAlert = this.state === 'ENGAGE' || this.state === 'TAKE_COVER' ? 1 : this.state === 'FLANK' ? 0.55 : 0.15
+    this.alertness += (targetAlert - this.alertness) * Math.min(1, dt * 9)
+    const headTarget = THREE.MathUtils.clamp(wrap(this.aimYaw - this.yaw), -1.1, 1.1)
+    this.headYaw += (headTarget - this.headYaw) * Math.min(1, dt * 16)
+    this.animParity ^= 1
+    this.visual.animate(dt, {
+      moving: this.moved,
+      speed: this.moveSpeed,
+      phase: this.walkPhase,
+      alert: this.alertness,
+      headYaw: this.headYaw,
+      crouching: this.crouchPeek,
+      shooting: this.t - this.lastFiredAt < 0.25,
+      reloading: this.reloadT > 0,
+      jumping: !this.onGround,
+    })
   }
 
   dispose(scene: THREE.Scene) {
     scene.remove(this.group)
+    this.visual?.dispose()
     this.allyTag?.dispose()
     this.healthBar?.dispose()
-    this.visual.dispose()
   }
 }

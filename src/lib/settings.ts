@@ -5,6 +5,7 @@ import { detectAutoGraphicsQuality } from './mobile'
 export type CrosshairColor = '#39ff88' | '#38bdf8' | '#f59e0b' | '#ffffff'
 export type GraphicsPreset = 'low' | 'medium' | 'high'
 export type FpsCap = 60 | 120 | 0
+export type BotDifficulty = 'easy' | 'normal' | 'hard'
 
 export interface Settings {
   /** CS2-style multiplier on hip-fire look speed (1.0 = standard m_yaw 0.022°). */
@@ -33,6 +34,8 @@ export interface Settings {
   fpsCap: FpsCap
   /** Show FPS & Ping overlay in HUD. */
   showFpsPing: boolean
+  /** AI Bot difficulty: easy / normal / hard. */
+  botDifficulty: BotDifficulty
 }
 
 /** Radians of turn per pixel of mouse travel at a mouse sensitivity of 1.0 (matches CS2 m_yaw 0.022°). */
@@ -56,11 +59,13 @@ export const DEFAULT_SETTINGS: Settings = {
   graphicsQuality: detectAutoGraphicsQuality(),
   fpsCap: 120,
   showFpsPing: true,
+  botDifficulty: 'normal',
 }
 
 const VALID_COLORS = new Set<string>(['#39ff88', '#38bdf8', '#f59e0b', '#ffffff'])
 const VALID_GFX = new Set<string>(['low', 'medium', 'high'])
 const VALID_FPS = new Set<number>([60, 120, 0])
+const VALID_DIFF = new Set<string>(['easy', 'normal', 'hard'])
 
 export function toEngineQuality(preset: GraphicsPreset): Quality {
   return preset === 'high' ? 'high' : 'balanced'
@@ -117,6 +122,10 @@ function load(): Settings {
       typeof p.fpsCap === 'number' && VALID_FPS.has(p.fpsCap)
         ? (p.fpsCap as FpsCap)
         : DEFAULT_SETTINGS.fpsCap
+    const botDifficulty =
+      typeof p.botDifficulty === 'string' && VALID_DIFF.has(p.botDifficulty)
+        ? (p.botDifficulty as BotDifficulty)
+        : DEFAULT_SETTINGS.botDifficulty
     return {
       mouse: clamp(p.mouse, 0.1, 4, DEFAULT_SETTINGS.mouse),
       touchSensitivity: clamp(p.touchSensitivity, 0.3, 3, DEFAULT_SETTINGS.touchSensitivity),
@@ -131,6 +140,7 @@ function load(): Settings {
       graphicsQuality: gfx,
       fpsCap,
       showFpsPing: typeof p.showFpsPing === 'boolean' ? p.showFpsPing : DEFAULT_SETTINGS.showFpsPing,
+      botDifficulty,
     }
   } catch {
     return DEFAULT_SETTINGS

@@ -1,6 +1,7 @@
 import * as THREE from 'three'
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import type { AABB } from './collision'
-import { getSharedGltfLoader } from './gltfLoader'
 import type { MinimapEntity } from './types'
 
 /**
@@ -63,7 +64,15 @@ export interface PropTickResult {
 
 const propCache = new Map<PropKey, Promise<THREE.Group | null>>()
 
-const sharedLoader = getSharedGltfLoader()
+function makeLoader() {
+  const draco = new DRACOLoader()
+  draco.setDecoderPath('/draco/')
+  const loader = new GLTFLoader()
+  loader.setDRACOLoader(draco)
+  return loader
+}
+
+const sharedLoader = makeLoader()
 
 function loadPropTemplate(key: PropKey, targetMeters: number): Promise<THREE.Group | null> {
   let p = propCache.get(key)
@@ -507,6 +516,33 @@ export class TdmPropManager {
     }
 
     return res
+  }
+
+  /** Returns current pickup positions & readiness so bots can navigate to medkits/ammo/chests. */
+  getPickupSpots(): { pos: THREE.Vector3; kind: 'medkit' | 'ammo' | 'chest' | 'pod'; ready: boolean }[] {
+    const out: { pos: THREE.Vector3; kind: 'medkit' | 'ammo' | 'chest' | 'pod'; ready: boolean }[] = []
+    for (const p of this.pickups) {
+      out.push({ pos: p.pos, kind: p.kind, ready: p.cooldown <= 0 })
+    }
+    if (this.supplyActive && !this.supplyFalling) {
+      out.push({ pos: this.supplyPos, kind: 'pod', ready: true })
+    }
+    return out
+  }
+
+  /** Lets a bot collect a ready pickup if standing within 1.8m (returns healHp & addShield). */
+  tryBotPickup(botPos: THREE.Vector3): { healHp: number; addShield: number } | null {
+    for (const p of this.pickups) {
+      if (p.cooldown > 0) continue
+      if (botPos.distanceToSquared(p.pos) <= 1.8 * 1.8) {
+        p.cooldown = p.kind === 'chest' ? 30 : 20
+        if (p.mesh) p.mesh.visible = false
+        if (p.kind === 'medkit') return { healHp: 50, addShield: 25 }
+        if (p.kind === 'chest') return { healHp: 20, addShield: 40 }
+        return { healHp: 0, addShield: 0 }
+      }
+    }
+    return null
   }
 
   minimapEntities(): MinimapEntity[] {
